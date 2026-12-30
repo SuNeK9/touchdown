@@ -102,6 +102,11 @@ const RULES: &[Rules] = &[
         extensions: &["jl"],
         pattern: r"^\s*(?:bare)?module\s+([A-Za-z_]\w*)|^\s*abstract\s+type\s+([A-Za-z_]\w*)|^\s*(?:(?:\w+\.)?@\w+\s+)*(?:mutable\s+)?struct\s+([A-Za-z_]\w*)|^\s*(?:(?:\w+\.)?@\w+\s+)*function\s+(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*!?)(?:[\s({]|$)|^\s*macro\s+([A-Za-z_]\w*!?)",
     },
+    Rules {
+        name: "Gleam",
+        extensions: &["gleam"],
+        pattern: r"^\s*(?:pub\s+)?(?:(?:opaque\s+)?type|const|fn)\s+([A-Za-z_]\w*)",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -269,6 +274,7 @@ pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
     let rules = compiled(i);
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<Definition> = vec![];
+    let mut gleam_names = (RULES[i].name == "Gleam").then(std::collections::HashSet::new);
     // The lines around the current one, going by indentation, and whether each opens a block of members.
     let mut around: Vec<(usize, bool)> = vec![];
     let mut in_record = false;
@@ -294,6 +300,9 @@ pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
         // Go can name several things in one line; a heading may simply contain a comma.
         let one = RULES[i].name == "Markdown";
         for name in found.into_iter().flat_map(|f| f.split(|c| c == ',' && !one)).map(str::trim) {
+            if gleam_names.as_mut().is_some_and(|seen| !seen.insert(name)) {
+                continue;
+            }
             if !NOT_NAMES.contains(&name) {
                 out.push(Definition { name: name.to_string(), line: n as u32 + 1 });
             }
@@ -613,6 +622,40 @@ end
 
         let text = "function Base.:+(a, b)\nfunction Base.:(==)(a, b)\n@kwdef struct Opt\nBase.@kwdef mutable struct Config\n@inline function fast(x)\n";
         assert_eq!(names("a.jl", text), ["Opt", "Config", "fast"]);
+    }
+
+    #[test]
+    fn gleam() {
+        let text = r#"
+/// pub type Example { Example }
+pub type Item {
+  Item(name: String, price: Int)
+}
+pub opaque type Cart {
+  Cart(items: List(Item))
+}
+pub const max_items = 10
+pub fn total(cart: Cart) -> Int {
+  let Cart(items) = cart
+  list.fold(items, 0, fn(sum, item) { sum + item.price })
+}
+// fn skipped() { 0 }
+fn half(x: Int) -> Int { x / 2 }
+"#;
+        assert_eq!(language(Path::new("cart.gleam")), Some("Gleam"));
+        assert_eq!(names("cart.gleam", text), ["Item", "Cart", "max_items", "total", "half"]);
+
+        let text = r#"
+type Status {
+  Empty
+  Full(Int)
+}
+const limit = 1
+  opaque type Id { Id(Int) }
+const limit = 2
+  fn(x) { x }
+"#;
+        assert_eq!(names("a.gleam", text), ["Status", "limit", "Id"]);
     }
 
     #[test]
