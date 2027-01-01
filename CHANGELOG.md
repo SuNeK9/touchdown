@@ -28,6 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - The code map finds modules, submodules, programs, interfaces, types, subroutines and functions in Fortran files (`.f90`, `.f95`, `.f03`, `.f08`). Thanks to @CharoenwitKunna
 - The code map finds modules, types, exceptions and `let` bindings in F# files (`.fs`, `.fsi`, `.fsx`). Thanks to @SaltGardenia
 - Stopping a command stops its whole line at once. On macOS it could happen that in `sleep 3; echo done` the second part still ran after Ctrl+C, Esc or a time limit, and the same when a program in the background was stopped.
+- Failed tests of Bun are counted and shown by name with their file, also to the model, and `touchdown ref` can compare them with those that failed before. Skipped and todo tests count as skipped. Thanks to @AnirudhC745
 
 ## 0.16.1 - 2027-01-01
 
