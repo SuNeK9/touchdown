@@ -115,6 +115,11 @@ const RULES: &[Rules] = &[
         // `constructor`, `receive` and `fallback` have no name, and constants and variables are left out.
         pattern: r"^\s*(?:abstract\s+)?(?:contract|interface|library|struct|enum|event|error|modifier|function)\s+([A-Za-z_$][\w$]*)",
     },
+    Rules {
+        name: "Clojure",
+        extensions: &["clj", "cljs", "cljc"],
+        pattern: r"^\s*\((?:ns|def|defn-?|defmacro|defmulti|defrecord|defprotocol)\s+(?:\^(?:\{[^{}]*\}|[^\s{}]+)\s+)*([\w.*+!?<>=/$%&'-]+)",
+    },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
         name: "GraphQL",
@@ -279,6 +284,23 @@ fn haskell_field(line: &str, in_record: &mut bool) -> bool {
     inside
 }
 
+/// A Clojure docstring can show a definition at the start of a line.
+fn clojure_string(line: &str, inside: &mut bool) -> bool {
+    let started_inside = *inside;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '"' => *inside = !*inside,
+            ';' if !*inside => break,
+            _ => {}
+        }
+    }
+    started_inside
+}
+
 pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
     let Some(i) = rule_for(path) else { return vec![] };
     let rules = compiled(i);
@@ -287,7 +309,11 @@ pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
     // The lines around the current one, going by indentation, and whether each opens a block of members.
     let mut around: Vec<(usize, bool)> = vec![];
     let mut in_record = false;
+    let mut in_string = false;
     for (n, line) in lines.iter().enumerate() {
+        if RULES[i].name == "Clojure" && clojure_string(line, &mut in_string) {
+            continue;
+        }
         if RULES[i].name == "Haskell" && haskell_field(line, &mut in_record) {
             continue;
         }
@@ -716,6 +742,62 @@ function half(uint256 n) pure returns (uint256) { return n / 2; }
             ]
         );
         assert_eq!(language(Path::new("Cart.sol")), Some("Solidity"));
+    }
+
+    #[test]
+    fn clojure() {
+        let text = r#"(ns shop.cart
+  (:require [clojure.string :as str]))
+
+;; (defn old-total [items])
+(def max-items 99)
+(def ^:private tax 1.2)
+
+(defn total
+  "Adds the prices. Calls (defn ...) nowhere."
+  [items]
+  (reduce + (map :price items)))
+
+(defn- half [n] (/ n 2))
+(defn ^String label [item] (:name item))
+(defn empty-cart? [cart] (empty? cart))
+(defmacro with-cart [& body] `(do ~@body))
+(defmulti price :kind)
+(defmethod price :book [_] 9)
+(defrecord Item [name price])
+(defprotocol Priced
+  (cost [this]))
+
+(let [add (fn [a b] (+ a b))]
+  (add 1 2))
+"#;
+        let want = [
+            "shop.cart",
+            "max-items",
+            "tax",
+            "total",
+            "half",
+            "label",
+            "empty-cart?",
+            "with-cart",
+            "price",
+            "Item",
+            "Priced",
+        ];
+        for file in ["cart.clj", "cart.cljs", "cart.cljc"] {
+            assert_eq!(names(file, text), want);
+        }
+        let text = r#"(def ^:dynamic *cart* nil)
+(def ^:private ^String x "a")
+(def ^{:doc "A long label"} label "cart") ; "
+(defn cart->items [cart] (:items cart))
+(defn save! []
+  "Example:
+  (defn not-code [])
+  "
+  nil)
+"#;
+        assert_eq!(names("cart.clj", text), ["*cart*", "x", "label", "cart->items", "save!"]);
     }
 
     #[test]
