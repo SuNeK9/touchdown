@@ -55,7 +55,10 @@ const RULES: &[Rules] = &[
     Rules {
         name: "C/C++",
         extensions: &["c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm"],
-        pattern: r"^\s*(?:typedef\s+)?(?:struct|class|enum|union|namespace)\s+([A-Za-z_]\w*)\s*[:{]|^#define\s+([A-Za-z_]\w*)|^[A-Za-z_][\w\s*&:<>,]*?[\s*&]([A-Za-z_][\w:~]*)\s*\([^;]*(?:\{.*)?$|^([A-Za-z_]\w*(?:::~?\w+)+)\s*\([^;]*(?:\{.*)?$",
+        // Objective-C `NS_ENUM`/`NS_OPTIONS` must come before the C function rule so `NS_ENUM` is not
+        // taken for a function name. `@protocol` excludes forward declarations like `@protocol Named;`,
+        // and Objective-C methods must start in column one so indented `-` expressions are skipped.
+        pattern: r"^\s*(?:typedef\s+)?(?:struct|class|enum|union|namespace)\s+([A-Za-z_]\w*)\s*[:{]|^\s*typedef\s+(?:NS_ENUM|NS_OPTIONS|NS_CLOSED_ENUM)\s*\([^,)]+,\s*([A-Za-z_]\w*)\s*\)|^\s*@(?:interface|implementation)\s+([A-Za-z_]\w*)|^\s*@protocol\s+([A-Za-z_]\w*)(?:\s*<|\s*\{|\s*(?://|/\*|$))|^[+-]\s*\([^()]*(?:\([^()]*\)[^()]*)*\)\s*([A-Za-z_]\w*)|^#define\s+([A-Za-z_]\w*)|^[A-Za-z_][\w\s*&:<>,]*?[\s*&]([A-Za-z_][\w:~]*)\s*\([^;]*(?:\{.*)?$|^([A-Za-z_]\w*(?:::~?\w+)+)\s*\([^;]*(?:\{.*)?$",
     },
     Rules {
         name: "Swift",
@@ -1561,6 +1564,73 @@ CREATE TYPE status AS ENUM ('open');
                 "rebuild",
                 "status",
             ]
+        );
+    }
+
+    #[test]
+    fn objective_c() {
+        let text = r#"#import <Foundation/Foundation.h>
+// @interface Old : NSObject
+@class Store;
+@protocol Named;
+#define MAX 99
+
+typedef NS_ENUM(NSInteger, CartSize) {
+    CartSizeSmall,
+    CartSizeLarge,
+};
+
+@protocol Priced <NSObject>
+- (double)price;
+@end
+
+@interface Cart : NSObject <Priced>
+@property (nonatomic) int count;
+@end
+
+@implementation Cart
+- (void)addItem:(Item *)item at:(NSUInteger)index {
+    [self.items addObject:item];
+    int x = a
+        - (b) c;
+}
+
++ (instancetype)empty {
+    return [[Cart alloc] init];
+}
+@end
+
+static double half(double n) {
+    return n / 2;
+}
+"#;
+        let want = ["MAX", "CartSize", "Priced", "price", "Cart", "Cart", "addItem", "empty", "half"];
+        assert_eq!(names("Cart.m", text), want);
+        assert_eq!(names("Cart.h", text), want);
+
+        let extra = r#"
+@protocol ForwardOnly;
+@protocol First, Second;
+@protocol Bare
+@end
+typedef NS_OPTIONS(NSUInteger, CartFlags) {
+    CartFlagsNone = 0,
+};
+@interface Cart (Formatting)
+-(NSArray<Item *> *)items;
+- (void (^)(BOOL ok))onDone;
+@end
+@implementation Cart (Formatting)
+- (void)reset {
+    int y = a
+        + (b) c;
+}
+@end
+/* @interface Commented : NSObject */
+"#;
+        assert_eq!(
+            names("Cart+Formatting.mm", extra),
+            ["Bare", "CartFlags", "Cart", "items", "onDone", "Cart", "reset"]
         );
     }
 
