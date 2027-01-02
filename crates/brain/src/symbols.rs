@@ -106,6 +106,15 @@ const RULES: &[Rules] = &[
         pattern: r"^\s*(?:bare)?module\s+([A-Za-z_]\w*)|^\s*abstract\s+type\s+([A-Za-z_]\w*)|^\s*(?:(?:\w+\.)?@\w+\s+)*(?:mutable\s+)?struct\s+([A-Za-z_]\w*)|^\s*(?:(?:\w+\.)?@\w+\s+)*function\s+(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*!?)(?:[\s({]|$)|^\s*macro\s+([A-Za-z_]\w*!?)",
     },
     Rules {
+        name: "Perl",
+        extensions: &["pl", "pm"],
+        // Only a name in column one, so that the POD examples and a `sub` inside
+        // another one are left out. After the name, prototype and attributes comes `{`, a comment or
+        // the end of the line, which drops `sub later;` and `sub later($$);`. Parameters may go on in
+        // the next line. `use constant NAME =>` takes one name; `use constant { ... }` is not wanted.
+        pattern: r"^package\s+([A-Za-z_]\w*(?:(?:::|')\w+)*)|^use\s+constant\s+([A-Za-z_]\w*)\s*=>|^sub\s+([A-Za-z_]\w*(?:(?:::|')\w+)*)\s*(?:(?:\([^)]*\)\s*)?(?::[^{;]*)?(?:[{#]|$)|\([^;{]*(?:\{|$))",
+    },
+    Rules {
         name: "R",
         extensions: &["r"],
         // Only a name in column one, so that a helper inside a function is left out; `function` must
@@ -836,6 +845,69 @@ sapply(1:3, function(i) i)
         assert_eq!(names("cart.R", text), ["add", ".hidden", "price.total"]);
         assert_eq!(names("cart.r", "go = function() 1\n"), ["go"]);
         assert_eq!(language(Path::new("cart.R")), Some("R"));
+    }
+
+    #[test]
+    fn perl() {
+        let text = r#"package Shop::Cart;
+use strict;
+use constant MAX => 99;
+use constant { SMALL => 1, LARGE => 2 };
+use parent 'Shop::Base';
+our $VERSION = '1.0';
+# sub old { }
+
+sub later;
+sub later_too($$);
+
+sub new {
+    my ($class, %args) = @_;
+    my $check = sub { return 1 };
+    return bless { %args }, $class;
+}
+
+sub total
+{
+    my $self = shift;
+}
+
+sub half($n) { return $n / 2; }
+
+sub size : lvalue { $_[0]{size} }
+
+sub Shop::Cart::empty { }
+
+package Shop::Item {
+}
+
+=head1 SYNOPSIS
+
+    sub example { }
+
+=cut
+
+1;
+"#;
+        let expected =
+            ["Shop::Cart", "MAX", "new", "total", "half", "size", "Shop::Cart::empty", "Shop::Item"];
+        assert_eq!(names("Cart.pm", text), expected);
+        assert_eq!(names("cart.pl", text), expected);
+        assert_eq!(language(Path::new("Cart.pm")), Some("Perl"));
+        for (line, want) in [
+            ("sub size:lvalue {", Some("size")),
+            ("sub total # the sum", Some("total")),
+            ("sub long(", Some("long")),
+            ("sub long($a,", Some("long")),
+            ("sub nested($x = f(1)) {", Some("nested")),
+            ("sub open_it(*;$) {", Some("open_it")),
+            ("sub open_it(*;$);", None),
+            ("package Shop::Cart 1.02;", Some("Shop::Cart")),
+            ("sub {", None),
+        ] {
+            assert_eq!(names("a.pm", line), want.into_iter().collect::<Vec<_>>(), "{line}");
+        }
+        // The test files of a Perl project are not part of the map.
+        assert!(names("cart.t", "sub in_test { }\n").is_empty());
     }
 
     #[test]

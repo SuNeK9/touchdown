@@ -38,6 +38,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - The code map finds modules, packages, interfaces, classes, functions, tasks and macros in Verilog and SystemVerilog files (`.v`, `.vh`, `.sv`, `.svh`). Thanks to @isMeeet
 - The code map finds Clojure namespaces, vars, functions, macros, multimethods, records, types and protocols in `.clj`, `.cljs` and `.cljc` files. Thanks to @sahinlokman
 - Failed tests of Perl projects are counted and shown by name with their file, also to the model, and `touchdown ref` can compare them with those that failed before. Thanks to @Kswami3
+- The code map finds the packages, the single-name `use constant` and the subs of Perl files (`.pl`, `.pm`), leaving out the forward declarations, the `use constant { ... }` form and the POD examples. Thanks to @SaltGardenia
 
 ## 0.16.1 - 2027-01-01
 
