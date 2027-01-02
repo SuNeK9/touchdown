@@ -31,6 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - Failed tests of Bun are counted and shown by name with their file, also to the model, and `touchdown ref` can compare them with those that failed before. Skipped and todo tests count as skipped. Thanks to @AnirudhC745
 - The code map skips shell comments and other lines that look like headings inside fenced Markdown code blocks. Thanks to @Heronurb
 - The code map finds Objective-C classes, protocols, methods, and `NS_ENUM`/`NS_OPTIONS` types in `.m`, `.mm`, and `.h` files. Thanks to @isMeeet
+- The code map finds modules, packages, interfaces, classes, functions, tasks and macros in Verilog and SystemVerilog files (`.v`, `.vh`, `.sv`, `.svh`). Thanks to @isMeeet
 
 ## 0.16.1 - 2027-01-01
 

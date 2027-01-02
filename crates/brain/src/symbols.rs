@@ -182,6 +182,15 @@ const RULES: &[Rules] = &[
         pattern: r"(?i)^\s*(?:add_library|add_executable|add_custom_target|function|macro)\s*\(\s*([A-Za-z_][\w.+-]*)(?:[ \t)]|$)",
     },
     Rules {
+        name: "Verilog",
+        extensions: &["v", "vh", "sv", "svh"],
+        // Modules, packages, interfaces, programs, classes, `define macros, and functions/tasks.
+        // Put `class` before `interface` so `interface class` captures the class name rather than `class`.
+        // Between `function`/`task` and the name there may be `automatic`/`static`, a type or a width
+        // such as `[7:0]`; the name is the last word before `(` or `;`.
+        pattern: r#"^\s*`define\s+([A-Za-z_]\w*)|^\s*(?:(?:virtual|interface)\s+)?class\s+([A-Za-z_]\w*)|^\s*(?:module|macromodule|package|interface|program)\s+(?:(?:automatic|static)\s+)?([A-Za-z_]\w*)|^\s*(?:(?:virtual|static|protected|local)\s+)*(?:function|task)\s+(?:(?:automatic|static)\s+)?(?:[^(;]*?[\s\]:])?([A-Za-z_]\w*)\s*(?:\(|;)"#,
+    },
+    Rules {
         name: "Groovy/Gradle",
         extensions: &["groovy", "gradle"],
         pattern: r##"^\s*(?:(?:public|protected|private|static|final|abstract)\s+)*(?:class|@?interface|enum|trait)\s+([A-Za-z_]\w*)|^\s*task\s+([A-Za-z_]\w*)\b|^\s*tasks\.register\(\s*['"]([^'"]+)['"]"##,
@@ -1623,5 +1632,66 @@ typedef NS_OPTIONS(NSUInteger, CartFlags) {
             names("Cart+Formatting.mm", extra),
             ["Bare", "CartFlags", "Cart", "items", "onDone", "Cart", "reset"]
         );
+    }
+
+    #[test]
+    fn verilog() {
+        let text = r#"`define WIDTH 8
+// module old_cart;
+package shop_pkg;
+  typedef enum logic { IDLE, BUSY } state_t;
+endpackage
+
+module cart #(
+  parameter int SIZE = 4
+) (
+  input  logic clk,
+  output logic [7:0] total
+);
+  store u_store (.clk(clk));
+
+  function automatic [7:0] half(input [7:0] n);
+    half = n / 2;
+  endfunction
+
+  task reset;
+    total <= 0;
+  endtask : reset
+endmodule : cart
+
+interface bus_if(input logic clk);
+endinterface
+
+virtual class Item;
+  virtual function int price();
+    return 1;
+  endfunction
+endclass
+"#;
+        assert_eq!(
+            names("cart.sv", text),
+            ["WIDTH", "shop_pkg", "cart", "half", "reset", "bus_if", "Item", "price"]
+        );
+        for ext in ["v", "vh", "sv", "svh"] {
+            assert_eq!(language(Path::new(&format!("cart.{ext}"))), Some("Verilog"));
+        }
+        let extra = r#"
+module top(input logic clk);
+  virtual interface bus_if vif;
+  localparam int N = 1;
+  logic [7:0] bus;
+  function void show(int x);
+  endfunction
+  function [7:0] read;
+  endfunction
+  task automatic run(input logic clk);
+  endtask
+  extern function void skipped();
+endmodule
+interface class Bus;
+endclass
+/* module commented; */
+"#;
+        assert_eq!(names("top.v", extra), ["top", "show", "read", "run", "Bus"]);
     }
 }
