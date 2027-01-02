@@ -780,6 +780,102 @@ fn detects_nim() {
 }
 
 #[test]
+fn detects_dune() {
+    let t = temp("dune");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (
+            &[("dune-project", "(lang dune 3.16)\n"), ("test/dune", "(test\n (name test_cart))\n")],
+            Some("dune test"),
+        ),
+        (
+            &[("dune-project", "(lang dune 3.16)\n"), ("test/dune", "(tests (names cart order))\n")],
+            Some("dune test"),
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("lib/dune", "(library\n (name cart)\n (inline_tests))\n"),
+            ],
+            Some("dune test"),
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("lib/dune", "  (library (name cart) (inline_tests (backend ppx_expect)))\n"),
+            ],
+            Some("dune test"),
+        ),
+        (
+            &[("dune-project", "(lang dune 3.16)\n"), ("test/dune", "   (test (name indented))\n")],
+            Some("dune test"),
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("test/dune", "; (test (name ignored))\n(library (name cart))\n"),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("lib/dune", "(library (name cart)) ; (inline_tests)\n"),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("lib/dune", "(library\n (name test_cart)\n (synopsis \"runs (test) quickly\"))\n"),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("lib/dune", "(test_helper\n (name helper))\n(tests_extra (name a))\n(inline_tests_extra)\n"),
+            ],
+            None,
+        ),
+        (&[("dune-project", "(lang dune 3.16)\n")], None),
+        (&[("test/dune", "(test\n (name test_cart))\n")], None),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("test/dune", "(test\n (name test_cart))\n"),
+                ("Makefile", "test:\n\tdune runtest\n"),
+            ],
+            Some("make test"),
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("test/dune", "(test\n (name test_cart))\n"),
+                ("Makefile", "all:\n\tdune build\n"),
+            ],
+            Some("dune test"),
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("test/dune", "(test\n (name test_cart))\n"),
+                ("justfile", "test:\n    dune runtest\n"),
+            ],
+            Some("just test"),
+        ),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_perl() {
     let t = temp("perl");
     type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
