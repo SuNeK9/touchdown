@@ -750,6 +750,44 @@ fn detects_crystal() {
 }
 
 #[test]
+fn detects_perl() {
+    let t = temp("perl");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("cpanfile", ""), ("t/basic.t", "")], Some("prove -lr t")),
+        (&[("Makefile.PL", ""), ("t/basic.t", "")], Some("prove -lr t")),
+        (&[("Build.PL", ""), ("t/basic.t", "")], Some("prove -lr t")),
+        (&[("dist.ini", ""), ("t/basic.t", "")], Some("prove -lr t")),
+        (&[("cpanfile", ""), ("t/unit/basic.t", "")], Some("prove -lr t")),
+        (&[("cpanfile", "")], None),
+        (&[("cpanfile", ""), ("t/helper.pm", "")], None),
+        (&[("cpanfile", ""), ("xt/author.t", "")], None),
+        (&[("t/basic.t", "")], None),
+        (&[("sub/cpanfile", ""), ("t/basic.t", "")], None),
+        (
+            &[
+                ("Makefile.PL", ""),
+                ("t/basic.t", ""),
+                ("Makefile", "test :: $(TEST_TYPE)\n\t$(NOECHO) $(NOOP)\n"),
+            ],
+            Some("make test"),
+        ),
+        (&[("cpanfile", ""), ("t/basic.t", ""), ("Makefile", "test:\n\tprove -lr t\n")], Some("make test")),
+        (&[("Makefile.PL", ""), ("t/basic.t", ""), ("Makefile", "all:\n\ttrue\n")], Some("prove -lr t")),
+        (&[("cpanfile", ""), ("t/basic.t", ""), ("justfile", "test:\n    prove -lr t\n")], Some("just test")),
+        (&[("cpanfile", ""), ("t/basic.t", ""), ("justfile", "build:\n    true\n")], Some("prove -lr t")),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_more_test_tools() {
     let t = temp("tools");
     // Each case: files that are not enough, then the one that is.
