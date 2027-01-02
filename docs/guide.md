@@ -222,6 +222,8 @@ For one run: `--check "pytest tests/api"`, or `--check ""` for none. The check r
 
 In a Cargo workspace it tests every package. If `Cargo.toml` names `default-members`, it tests only those, as cargo does, and the ref says so. For all of them: `touchdown check "cargo test --workspace"`.
 
+A Nim package (a `.nimble` file at the top) is checked with `nimble test` when it has a `task test,` in its `.nimble` file, or a file such as `tests/tcart.nim` directly in `tests`.
+
 It runs when the agent thinks it is done, not after every edit. While it works, the agent runs only the tests it needs. If the agent changes tests that existed before, you are told which.
 
 **Several projects in one repository.** When the top folder is no project itself and holds at least two, such as `backend` and `frontend`, the check of the repository runs as always. In most of these repositories that is pytest from the top, or nothing. After it, each project that the agent changed runs its own check in its own folder. If that fails, the agent has to repair it, and all checks together share the attempts of one request. A project whose tests already failed before the change ends as failing too, as it does in a repository of its own.

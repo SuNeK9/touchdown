@@ -750,6 +750,33 @@ fn detects_crystal() {
 }
 
 #[test]
+fn detects_nim() {
+    let t = temp("nim");
+    // (files, text of the .nimble file, expected check)
+    let cases: &[(&[&str], &str, Option<&str>)] = &[
+        (&["tests/tcart.nim"], "", Some("nimble test")),
+        (&["tests/test1.nim"], "", Some("nimble test")),
+        (&["tests/unit/tcart.nim"], "", None),
+        (&["tests/helper.nim"], "", None),
+        (&[], "task test, \"Run the tests\":\n  exec \"nim c -r tests/all\"\n", Some("nimble test")),
+        (&[], "task tests, \"Run\":\n  discard\n", None),
+        (&[], "task testAll, \"Run\":\n  discard\n", None),
+        (&[], "# task test,\n", None),
+        (&[], "", None),
+    ];
+    for (i, (files, nimble, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join("pkg.nimble"), format!("version = \"0.1.0\"\n{nimble}")).unwrap();
+        for f in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), "").unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?} {nimble:?}");
+    }
+}
+
+#[test]
 fn detects_perl() {
     let t = temp("perl");
     type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
