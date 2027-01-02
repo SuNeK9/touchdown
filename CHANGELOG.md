@@ -33,6 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - The code map skips shell comments and other lines that look like headings inside fenced Markdown code blocks. Thanks to @Heronurb
 - The code map finds Objective-C classes, protocols, methods, and `NS_ENUM`/`NS_OPTIONS` types in `.m`, `.mm`, and `.h` files. Thanks to @isMeeet
 - The code map finds modules, packages, interfaces, classes, functions, tasks and macros in Verilog and SystemVerilog files (`.v`, `.vh`, `.sv`, `.svh`). Thanks to @isMeeet
+- The code map finds Clojure namespaces, vars, functions, macros, multimethods, records, types and protocols in `.clj`, `.cljs` and `.cljc` files. Thanks to @sahinlokman
 
 ## 0.16.1 - 2027-01-01
 

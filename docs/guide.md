@@ -408,6 +408,8 @@ Touchdown creates `.brain/` in your project. Git ignores it.
 
 In shell scripts (`.sh`, `.bash`, `.zsh`), the code map finds functions written as `deploy()`, `function deploy()` or `function deploy {`. The opening brace can also be on the next line.
 
+In Clojure files (`.clj`, `.cljs`, `.cljc`), the code map finds `ns`, `def`, `defonce`, `defn`, `defn-`, `defmacro`, `defmulti`, `defrecord`, `deftype` and `defprotocol` only when the opening parenthesis is in the first column. A `defmethod` adds to an existing multimethod, so it does not add another entry.
+
 In Haskell files (`.hs`), the code map finds `data`, `newtype`, `type` and `class` declarations. It finds functions by their type signatures at the start of a line, such as `total :: Cart -> Total`.
 
 In Markdown files (`.md`, `.mdx`), the code map skips headings inside code blocks fenced with backticks or tildes. A shell comment inside a block does not show up as a heading.
