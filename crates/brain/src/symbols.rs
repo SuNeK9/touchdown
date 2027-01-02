@@ -79,11 +79,12 @@ const RULES: &[Rules] = &[
         name: "Crystal",
         extensions: &["cr"],
         // `private`, `protected` and `abstract` may stand before a definition. A def name drops a
-        // leading `self.` and keeps a trailing `?` or `!`; operators such as `def +` are left out.
+        // leading `self.` or `String.` and keeps a trailing `?` or `!`; operators such as `def +` and
+        // `def self.[]` are left out.
         // Constants, enum members, `getter`/`property` and the `fun` lines of a `lib` are no
         // definitions here, and neither is `record = text.lines` inside a method. A type name starts
         // with a capital, a macro name may not.
-        pattern: r"^\s*(?:(?:private|protected|abstract)\s+)*(?:module|class|struct|enum|record|alias|annotation|lib)\s+([A-Z][\w:]*)|^\s*(?:(?:private|protected|abstract)\s+)*def\s+(?:self\.)?([A-Za-z_]\w*[?!]?)|^\s*macro\s+([A-Za-z_]\w*[?!]?)",
+        pattern: r"^\s*(?:(?:private|protected|abstract)\s+)*(?:module|class|struct|enum|record|alias|annotation|lib)\s+([A-Z][\w:]*)|^\s*(?:(?:private|protected|abstract)\s+)*def\s+(?:(?:self|[A-Z][\w:]*)\.)?([A-Za-z_]\w*[?!]?)(?:[\s(;=]|$)|^\s*(?:private\s+)?macro\s+([A-Za-z_]\w*[?!]?)",
     },
     Rules {
         name: "PHP",
@@ -1704,6 +1705,16 @@ end
         ];
         assert_eq!(names("cart.cr", text), expected);
         assert_eq!(language(Path::new("cart.cr")), Some("Crystal"));
+        for (line, want) in [
+            ("private macro define(name)", Some("define")),
+            ("def String.build(capacity = 64)", Some("build")),
+            ("def name=(@name)", Some("name")),
+            ("def each(&block)", Some("each")),
+            ("def self.[](index)", None),
+            ("def ==(other)", None),
+        ] {
+            assert_eq!(names("a.cr", line), want.into_iter().collect::<Vec<_>>(), "{line}");
+        }
     }
 
     #[test]
