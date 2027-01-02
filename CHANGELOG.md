@@ -4,6 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Touchdown recognises the tests of Lua projects (a `.busted` file or a `.rockspec` at the top, with `_spec.lua` files in `spec`) and runs `busted`. Thanks to @SaltGardenia
 - Touchdown recognises the tests of OCaml projects (a `dune-project` with a `dune` file using `(test`, `(tests` or `(inline_tests`) and runs `dune test`. Thanks to @nirvagold
 - Touchdown recognises the tests of Nim projects (a `.nimble` file with `tests/t*.nim` or a `task test,`) and runs `nimble test`. Thanks to @jay23606
 - Touchdown recognises the tests of Perl projects (`cpanfile`, `Makefile.PL`, `Build.PL` or `dist.ini` with `.t` files in `t`) and runs `prove -lr t`. Thanks to @Kswami3
