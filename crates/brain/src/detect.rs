@@ -145,6 +145,9 @@ fn near_check(root: &Path) -> Option<String> {
     if nim_tests(root) {
         return Some("nimble test".into());
     }
+    if dune_tests(root) {
+        return Some("dune test".into());
+    }
     if ["cpanfile", "Makefile.PL", "Build.PL", "dist.ini"].iter().any(|f| root.join(f).is_file())
         && any_file(&root.join("t"), 8, |n, _| n.ends_with(".t"))
     {
@@ -505,6 +508,65 @@ fn nim_tests(root: &Path) -> bool {
             .is_ok_and(|text| text.lines().any(|line| line.trim_start().starts_with("task test,")))
     });
     task || any_file(&root.join("tests"), 1, |n, _| n.starts_with('t') && n.ends_with(".nim"))
+}
+
+/// Whether an OCaml project (a `dune-project` at the top) has a `dune` file with a test stanza.
+fn dune_tests(root: &Path) -> bool {
+    if !root.join("dune-project").is_file() {
+        return false;
+    }
+    any_file(root, 8, |name, path| {
+        name == "dune" && fs::read_to_string(path).is_ok_and(|text| dune_has_tests(&text))
+    })
+}
+
+/// Whether a `dune` file sets up tests with `(test`, `(tests` or `(inline_tests`, outside `;` comments
+/// and double-quoted strings.
+fn dune_has_tests(text: &str) -> bool {
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut in_comment = false;
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_comment {
+            if b == b'\n' {
+                in_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b';' => in_comment = true,
+            b'"' => in_string = true,
+            b'(' => {
+                let rest = text[i + 1..].trim_start();
+                if ["test", "tests", "inline_tests"].iter().any(|word| {
+                    rest.strip_prefix(word).is_some_and(|after| {
+                        after.is_empty()
+                            || after.starts_with(|c: char| c.is_whitespace() || matches!(c, ')' | '(' | ';'))
+                    })
+                }) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 fn haskell_tests(root: &Path) -> Option<&'static str> {
