@@ -129,6 +129,9 @@ fn near_check(root: &Path) -> Option<String> {
     if has("gleam.toml") && any_file(&root.join("test"), 8, |n, _| n.ends_with("_test.gleam")) {
         return Some("gleam test".into());
     }
+    if has("foundry.toml") && any_file(&root.join("test"), 8, |n, _| n.ends_with(".t.sol")) {
+        return Some("forge test".into());
+    }
     if has("build.zig") && zig_test_step(&read("build.zig")) {
         return Some("zig build test".into());
     }
