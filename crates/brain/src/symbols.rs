@@ -105,7 +105,7 @@ const RULES: &[Rules] = &[
     Rules {
         name: "Gleam",
         extensions: &["gleam"],
-        pattern: r"^\s*(?:pub\s+)?(?:(?:opaque\s+)?type|const|fn)\s+([A-Za-z_]\w*)",
+        pattern: r"^(?:pub\s+)?(?:(?:opaque\s+)?type|const|fn)\s+([A-Za-z_]\w*)",
     },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
@@ -274,7 +274,6 @@ pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
     let rules = compiled(i);
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<Definition> = vec![];
-    let mut gleam_names = (RULES[i].name == "Gleam").then(std::collections::HashSet::new);
     // The lines around the current one, going by indentation, and whether each opens a block of members.
     let mut around: Vec<(usize, bool)> = vec![];
     let mut in_record = false;
@@ -300,9 +299,6 @@ pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
         // Go can name several things in one line; a heading may simply contain a comma.
         let one = RULES[i].name == "Markdown";
         for name in found.into_iter().flat_map(|f| f.split(|c| c == ',' && !one)).map(str::trim) {
-            if gleam_names.as_mut().is_some_and(|seen| !seen.insert(name)) {
-                continue;
-            }
             if !NOT_NAMES.contains(&name) {
                 out.push(Definition { name: name.to_string(), line: n as u32 + 1 });
             }
@@ -651,11 +647,12 @@ type Status {
   Full(Int)
 }
 const limit = 1
-  opaque type Id { Id(Int) }
-const limit = 2
-  fn(x) { x }
+pub opaque type Id { Id(Int) }
+const question = "What
+  type of thing
+  is this?"
 "#;
-        assert_eq!(names("a.gleam", text), ["Status", "limit", "Id"]);
+        assert_eq!(names("a.gleam", text), ["Status", "limit", "Id", "question"]);
     }
 
     #[test]
