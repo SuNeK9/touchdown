@@ -142,6 +142,18 @@ fn near_check(root: &Path) -> Option<String> {
     if has("shard.yml") && any_file(&root.join("spec"), 8, |n, _| n.ends_with("_spec.cr")) {
         return Some("crystal spec".into());
     }
+    // Busted runs the `_spec.lua` files under `spec`, and a `.busted` file or a `.rockspec` beside it says that
+    // the project uses it. A rockspec in a folder of its own says nothing about these tests.
+    let rockspec = fs::read_dir(root).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|e| {
+            e.file_type().is_ok_and(|t| t.is_file()) && e.file_name().to_string_lossy().ends_with(".rockspec")
+        })
+    });
+    if (root.join(".busted").is_file() || rockspec)
+        && any_file(&root.join("spec"), 8, |n, _| n.ends_with("_spec.lua"))
+    {
+        return Some("busted".into());
+    }
     if nim_tests(root) {
         return Some("nimble test".into());
     }

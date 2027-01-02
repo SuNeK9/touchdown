@@ -750,6 +750,38 @@ fn detects_crystal() {
 }
 
 #[test]
+fn detects_lua() {
+    let t = temp("lua");
+    let cases: &[(&[&str], Option<&str>)] = &[
+        (&[".busted", "spec/mod_spec.lua"], Some("busted")),
+        (&["app.rockspec", "spec/nested/mod_spec.lua"], Some("busted")),
+        (&["app.rockspec", "spec/mod_spec.lua", "Makefile"], Some("make test")),
+        // A spec helper is no test, and without `.busted` or a top-level rockspec the answer stays as today.
+        (&[".busted", "spec/helper.lua"], None),
+        (&["spec/mod_spec.lua"], None),
+        (&["app.rockspec", "spec/helper.lua"], None),
+        // A rockspec in a folder of its own says nothing about these tests.
+        (&[".busted", "rockspecs/app.rockspec", "spec/mod_spec.lua"], Some("busted")),
+        (&["rockspecs/app.rockspec", "spec/mod_spec.lua"], None),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for f in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            let text = if *f == "Makefile" {
+                "test:
+	busted
+"
+            } else {
+                ""
+            };
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_nim() {
     let t = temp("nim");
     // (files, text of the .nimble file, expected check)
