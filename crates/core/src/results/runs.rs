@@ -39,6 +39,7 @@ pub(super) fn read(text: &str) -> Vec<Runs> {
         mocha,
         maven,
         gradle,
+        prove,
         minitest,
         test_unit,
         xctest,
@@ -408,6 +409,57 @@ fn gradle(lines: &[&str]) -> Option<Runs> {
     let [ran, broken, skipped] = total(sum, lines)?;
     let failed = names(re!(r"^([^\s>].* > .+) FAILED$"), lines);
     Some(Runs { passed: ran.checked_sub(broken + skipped)?, skipped, broken, failed, ..Runs::default() })
+}
+
+/// Perl's prove counts top-level tests. A subtest's own diagnostics are indented.
+/// Check the names against each file separately: two files can have a test with the same name.
+fn prove(lines: &[&str]) -> Option<Runs> {
+    let [ran] = total(re!(r"^Files=\d+,\s+Tests=(\d+),"), lines)?;
+    if lines.iter().any(|l| re!(r"^(?:not )?ok\s+\d+\b").is_match(l)) {
+        return None; // prove -v prints the individual TAP results too.
+    }
+    let summary = re!(r"^(\S.*?)\s+\(Wstat: \d+(?: \([^)]+\))? Tests: \d+ Failed: (\d+)\)$");
+    let mut expected = HashMap::<&str, u32>::new();
+    let mut broken = 0u32;
+    let mut whole = true;
+    for line in lines {
+        if let Some(c) = summary.captures(line) {
+            let n = c[2].parse::<u32>().ok()?;
+            broken = broken.checked_add(n)?;
+            *expected.entry(c.get(1)?.as_str()).or_default() += n;
+        } else if line.trim_start().starts_with("Parse errors:") {
+            whole = false;
+        }
+    }
+    if expected.is_empty() && !lines.contains(&"All tests successful.") {
+        return None;
+    }
+    let mut out = Runs { passed: ran.checked_sub(broken)?, broken, ..Runs::default() };
+    let name = re!(r"^#\s+Failed test '(.+)'$");
+    let place = re!(r"^#\s+at (.+) line \d+\.$");
+    for (i, line) in lines.iter().enumerate() {
+        if !re!(r"^#\s+Failed test\b").is_match(line) {
+            continue;
+        }
+        let Some(test) = name.captures(line) else {
+            whole = false;
+            break;
+        };
+        let Some(at) = lines.get(i + 1).and_then(|l| place.captures(l)) else {
+            whole = false;
+            break;
+        };
+        let Some(left) = expected.get_mut(&at[1]).filter(|n| **n > 0) else {
+            whole = false;
+            break;
+        };
+        *left -= 1;
+        out.failed.push(format!("{} > {}", &at[1], &test[1]));
+    }
+    if !whole || expected.values().any(|&n| n != 0) {
+        out.failed.clear();
+    }
+    Some(out)
 }
 
 fn minitest(lines: &[&str]) -> Option<Runs> {
@@ -1107,6 +1159,54 @@ BUILD FAILED in 7s
             ["CombinableTest > bothDescribesItself", "IsNotTest > usesDescriptionOfNegatedMatcherWithPrefix"];
         reads(text, 464, 2, 0, &names);
         all_or_none(text, "CombinableTest > bothDescribesItself FAILED\n");
+    }
+
+    #[test]
+    fn prove() {
+        // TAP::Harness 3.48, Perl 5.40.1. Only the outer test of a subtest counts.
+        let text = "
+#   Failed test 'adds'
+#   at t/cart.t line 2.
+    #   Failed test 'rounds up'
+    #   at t/cart.t line 6.
+#   Failed test 'prices'
+#   at t/cart.t line 7.
+#   Failed test 'it's the same list'
+#   at t/cart.t line 8.
+t/ok.t .... ok
+#   Failed test 'adds'
+#   at t/shop.t line 1.
+Test Summary Report
+-------------------
+t/cart.t (Wstat: 768 (exited 3) Tests: 4 Failed: 3)
+  Failed tests:  1, 3-4
+t/shop.t (Wstat: 256 (exited 1) Tests: 2 Failed: 1)
+  Failed test:  1
+Files=3, Tests=7,  0 wallclock secs
+Result: FAIL
+";
+        let names =
+            ["t/cart.t > adds", "t/cart.t > prices", "t/cart.t > it's the same list", "t/shop.t > adds"];
+        reads(text, 3, 4, 0, &names);
+        // Older versions omit the parenthesised exit status.
+        reads(&text.replace(" (exited 3)", "").replace(" (exited 1)", ""), 3, 4, 0, &names);
+        all_or_none(text, "#   at t/cart.t line 7.\n");
+        // The grand total is right, but the failures belong to the wrong files.
+        reads(&text.replace("at t/shop.t", "at t/cart.t"), 3, 4, 0, &[]);
+        let unnamed = text.replace("'prices'\n#   at t/cart.t line 7.", "at t/cart.t line 7.");
+        reads(&unnamed, 3, 4, 0, &[]);
+        let broken = "
+t/broken.t (Wstat: 65280 (exited 255) Tests: 1 Failed: 0)
+  Parse errors: Bad plan.  You planned 2 tests but ran 1.
+Files=4, Tests=8,  0 wallclock secs";
+        reads(&text.replace("Files=3, Tests=7,  0 wallclock secs", broken), 4, 4, 0, &[]);
+
+        let pass = "t/ok.t .. ok\nAll tests successful.\nFiles=1, Tests=1,  0 wallclock secs\nResult: PASS";
+        reads(pass, 1, 0, 0, &[]);
+        // Verbose TAP already has its own reader.
+        for verbose in [format!("not ok 1 - adds\n{text}"), format!("ok 1 - works\n{pass}")] {
+            assert!(super::prove(&verbose.lines().collect::<Vec<_>>()).is_none());
+        }
     }
 
     #[test]
