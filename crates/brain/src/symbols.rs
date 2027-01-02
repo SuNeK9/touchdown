@@ -76,6 +76,16 @@ const RULES: &[Rules] = &[
         pattern: r"^\s*(?:def\s+(?:self\.)?|class\s+|module\s+)([A-Za-z_]\w*(?:::\w+)*[?!]?)",
     },
     Rules {
+        name: "Crystal",
+        extensions: &["cr"],
+        // `private`, `protected` and `abstract` may stand before a definition. A def name drops a
+        // leading `self.` and keeps a trailing `?` or `!`; operators such as `def +` are left out.
+        // Constants, enum members, `getter`/`property` and the `fun` lines of a `lib` are no
+        // definitions here, and neither is `record = text.lines` inside a method. A type name starts
+        // with a capital, a macro name may not.
+        pattern: r"^\s*(?:(?:private|protected|abstract)\s+)*(?:module|class|struct|enum|record|alias|annotation|lib)\s+([A-Z][\w:]*)|^\s*(?:(?:private|protected|abstract)\s+)*def\s+(?:self\.)?([A-Za-z_]\w*[?!]?)|^\s*macro\s+([A-Za-z_]\w*[?!]?)",
+    },
+    Rules {
         name: "PHP",
         extensions: &["php"],
         pattern: r"^\s*(?:[a-z]+\s+)*(?:function|class|interface|trait|enum)\s+&?([A-Za-z_]\w*)",
@@ -1606,6 +1616,94 @@ service Shop {
         assert_eq!(names("a.rb", "class A::B < C\ndef self.ok?\ndef save!"), ["A::B", "ok?", "save!"]);
         let parts = ["M.foo", "Foo::foo", ".foo", "User#foo", "foo()", "foo"].map(short);
         assert_eq!(parts, ["foo"; 6]);
+    }
+
+    #[test]
+    fn crystal() {
+        let text = r#"require "json"
+
+# class Old
+module Shop
+  VERSION = "0.1.0"
+
+  annotation Priced
+  end
+
+  alias Price = Int32 | Float64
+
+  record Item, name : String, price : Price
+
+  enum Size
+    Small
+    Large
+  end
+
+  abstract class Base
+    abstract def total : Price
+  end
+
+  class Cart(T) < Base
+    getter items = [] of Item
+    property? open = true
+
+    def initialize(@name : String)
+    end
+
+    def total : Price
+      items.sum(&.price)
+    end
+
+    def empty?
+      items.empty?
+    end
+
+    def self.parse(text : String) : Cart
+      record = text.lines
+      klass = record.class
+    end
+
+    private def reset!
+    end
+
+    def +(other)
+    end
+  end
+
+  private struct Point
+  end
+
+  macro define(name)
+  end
+end
+
+class Shop::Error < Exception
+end
+
+lib LibC
+  fun getpid : Int32
+end
+"#;
+        let expected = [
+            "Shop",
+            "Priced",
+            "Price",
+            "Item",
+            "Size",
+            "Base",
+            "total",
+            "Cart",
+            "initialize",
+            "total",
+            "empty?",
+            "parse",
+            "reset!",
+            "Point",
+            "define",
+            "Shop::Error",
+            "LibC",
+        ];
+        assert_eq!(names("cart.cr", text), expected);
+        assert_eq!(language(Path::new("cart.cr")), Some("Crystal"));
     }
 
     #[test]
