@@ -4,6 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Touchdown recognises the tests of Nim projects (a `.nimble` file with `tests/t*.nim` or a `task test,`) and runs `nimble test`. Thanks to @jay23606
 - Touchdown recognises the tests of Perl projects (`cpanfile`, `Makefile.PL`, `Build.PL` or `dist.ini` with `.t` files in `t`) and runs `prove -lr t`. Thanks to @Kswami3
 - The code map finds Groovy classes and methods with modifiers, annotations and generic types, and Gradle tasks with more than one argument, without mistaking calls for definitions. Thanks to @isMeeet
 - `touchdown check` finds the `test` task of a Deno project even when an object task comes before it in `deno.json` or `deno.jsonc`, handles comments, trailing commas, and strings containing braces or `//`, and no longer mistakes commented-out tasks or `"dependencies": ["test"]` for a `test` task. Thanks to @nirvagold

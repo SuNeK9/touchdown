@@ -142,6 +142,9 @@ fn near_check(root: &Path) -> Option<String> {
     if has("shard.yml") && any_file(&root.join("spec"), 8, |n, _| n.ends_with("_spec.cr")) {
         return Some("crystal spec".into());
     }
+    if nim_tests(root) {
+        return Some("nimble test".into());
+    }
     if ["cpanfile", "Makefile.PL", "Build.PL", "dist.ini"].iter().any(|f| root.join(f).is_file())
         && any_file(&root.join("t"), 8, |n, _| n.ends_with(".t"))
     {
@@ -489,6 +492,19 @@ fn has_task_test(text: &str) -> bool {
         }
     }
     false
+}
+
+/// Whether a Nim package (a `.nimble` file at the top) has tests that `nimble test` runs: a `task test,` in
+/// the `.nimble` file, or a `t*.nim` file directly in `tests`. Nimble does not look into deeper folders.
+fn nim_tests(root: &Path) -> bool {
+    if !any_file(root, 1, |n, _| n.ends_with(".nimble")) {
+        return false;
+    }
+    let task = files(root, 1, |n, _| n.ends_with(".nimble")).any(|f| {
+        fs::read_to_string(f)
+            .is_ok_and(|text| text.lines().any(|line| line.trim_start().starts_with("task test,")))
+    });
+    task || any_file(&root.join("tests"), 1, |n, _| n.starts_with('t') && n.ends_with(".nim"))
 }
 
 fn haskell_tests(root: &Path) -> Option<&'static str> {

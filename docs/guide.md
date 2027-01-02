@@ -212,7 +212,7 @@ If whoever reads the output goes away, as in `touchdown run "..." | head`, the w
 
 ## The check
 
-After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, Crystal, Dart, Flutter, PHP, Deno, CMake with a configured `build` folder, Haskell, Gleam, Zig, Scala with sbt, Perl, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, Crystal, PHP and others without tests, nothing is checked until you set a command:
+After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, Crystal, Dart, Flutter, PHP, Deno, CMake with a configured `build` folder, Haskell, Gleam, Zig, Scala with sbt, Perl, Nim, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, Crystal, PHP and others without tests, nothing is checked until you set a command:
 
 ```sh
 touchdown check "npm test && npm run lint"
@@ -221,6 +221,8 @@ touchdown check "npm test && npm run lint"
 For one run: `--check "pytest tests/api"`, or `--check ""` for none. The check runs without internet.
 
 In a Cargo workspace it tests every package. If `Cargo.toml` names `default-members`, it tests only those, as cargo does, and the ref says so. For all of them: `touchdown check "cargo test --workspace"`.
+
+A Nim package (a `.nimble` file at the top) is checked with `nimble test` when it has a `task test,` in its `.nimble` file, or a file such as `tests/tcart.nim` directly in `tests`.
 
 It runs when the agent thinks it is done, not after every edit. While it works, the agent runs only the tests it needs. If the agent changes tests that existed before, you are told which.
 
