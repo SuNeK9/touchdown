@@ -42,6 +42,35 @@ impl Markdown {
     }
 }
 
+/// The words between a pair of single stars, and what follows them. Most stars in answers about code
+/// are no italics (`2 * 3 * 4`, `src/*.rs`), so the first needs a non-word character before it and a
+/// word character after it, and the second a word character or `.!?` before it and no letter or digit after.
+fn italic_span<'a>(before: &str, rest: &'a str) -> Option<(&'a str, &'a str)> {
+    let body = rest.strip_prefix('*')?;
+    let first = body.chars().next()?;
+    if first == '*'
+        || first.is_whitespace()
+        || before.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '/')
+    {
+        return None;
+    }
+    let mut from = 0;
+    while let Some(i) = body[from..].find('*').map(|i| i + from) {
+        let (inner, after) = (&body[..i], &body[i + 1..]);
+        let closes =
+            inner.chars().next_back().is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '!' | '?'))
+                && !after.starts_with(|c: char| c.is_alphanumeric() || c == '*');
+        // A star inside of code is no closing star. Any other star in between belongs to bold words, which
+        // keep their own style, or to italics that start later, as in `*.rs and *only* those`.
+        if closes && inner.matches('`').count() % 2 == 0 {
+            let has_star = inner.split('`').step_by(2).any(|words| words.contains('*'));
+            return (!has_star).then_some((inner, after));
+        }
+        from = i + 1;
+    }
+    None
+}
+
 fn inline(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
@@ -52,11 +81,21 @@ fn inline(s: &str) -> String {
             out += &code(inner);
             rest = after;
         } else if let Some((inner, after)) = rest
+            .strip_prefix("***")
+            .and_then(|r| r.split_once("***"))
+            .filter(|(i, _)| !i.is_empty() && !i.starts_with(' '))
+        {
+            out += &bold(&italic(&inner.replace('`', "")));
+            rest = after;
+        } else if let Some((inner, after)) = rest
             .strip_prefix("**")
             .and_then(|r| r.split_once("**"))
             .filter(|(i, _)| !i.is_empty() && !i.starts_with(' '))
         {
             out += &bold(&inner.replace('`', ""));
+            rest = after;
+        } else if let Some((inner, after)) = italic_span(&s[..s.len() - rest.len()], rest) {
+            out += &italic(&inner.replace('`', ""));
             rest = after;
         } else if let Some((text, after)) = rest.strip_prefix('[').and_then(|r| r.split_once("](")) {
             match after.split_once(')') {
@@ -109,5 +148,39 @@ mod tests {
         assert_eq!(seen(&m.line("# not a heading")), "  # not a heading");
         assert_eq!(m.line("```"), "");
         assert_eq!(seen(&m.line("`open")), "`open");
+    }
+
+    #[test]
+    fn italic_words() {
+        let mut m = Markdown::default();
+        let text = "This is *important*, and **bold** too.";
+        assert_eq!(seen(&m.line(text)), "This is important, and bold too.");
+        assert!(m.line(text).contains("\x1b[3mimportant"));
+        assert_eq!(seen(&m.line("- the *first* point")), "- the first point");
+        assert_eq!(seen(&m.line("- ***both***")), "- both");
+        let both = m.line("***both***");
+        assert!(both.contains("\x1b[3m") && both.contains("\x1b[1m"), "{both:?}");
+        for plain in [
+            "2 * 3 * 4",
+            "2*3*4",
+            "*.rs and *.toml",
+            "src/*.rs, test/*.rs",
+            "a * b",
+            "*open",
+            "`a * b * c`",
+            "Delete *.o and `build*` now",
+            "pass *args or `x*`",
+        ] {
+            let out = m.line(plain);
+            assert!(!out.contains("\x1b[3m"), "{plain}: {out:?}");
+            assert_eq!(seen(&out), plain.replace('`', ""), "{plain}");
+        }
+        let later = m.line("Use *.rs and *only* those");
+        assert_eq!(seen(&later), "Use *.rs and only those");
+        assert!(later.contains("\x1b[3monly"), "{later:?}");
+        assert_eq!(seen(&m.line("*the `a*b` one*")), "the a*b one");
+        let mixed = m.line("*a **b** c*");
+        assert_eq!(seen(&mixed), "*a b c*");
+        assert!(mixed.contains("\x1b[1mb"), "{mixed:?}");
     }
 }

@@ -184,6 +184,12 @@ impl Drop for Found {
     }
 }
 
+/// The address that `fetch` would download from. `None` for a folder on this computer.
+pub(crate) fn address(text: &str) -> Result<Option<String>> {
+    let s = Source::read(text)?;
+    Ok((!Path::new(&s.from).is_absolute()).then_some(s.from))
+}
+
 /// Looks up what `text` points to. `names` picks from it.
 pub fn fetch(home: &Home, text: &str, names: &[String], cancel: &Cancel) -> Result<Found> {
     let mut s = Source::read(text)?;

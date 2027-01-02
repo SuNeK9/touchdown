@@ -118,7 +118,7 @@ fn a_program_that_ends_is_reported() {
     assert!(r[0].starts_with("Error: It ended at once (exit code 3)"), "{}", r[0]);
     assert!(r[0].contains("no display"), "{}", r[0]);
     let programs = a.tools.programs.clone().unwrap();
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(60);
     let is_news = |e: &Event| matches!(e, Event::Notice(n) if n.contains("ended by itself"));
     while programs.count() > 0 || !b.ui.events.lock().unwrap().iter().any(is_news) {
         assert!(Instant::now() < end);

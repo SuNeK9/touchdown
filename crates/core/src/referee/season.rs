@@ -110,15 +110,15 @@ pub fn season(
     let set = brain.dir().join("check").exists();
     let line = match &o.check {
         Some(c) => Some(c.trim().to_string()).filter(|c| !c.is_empty()),
-        None => check_of(&brain, &root).filter(|_| set || touchdown_brain::check_command(&root).is_some()),
+        None => check_of(&brain, &root).filter(|_| {
+            set || touchdown_brain::check_command(&root).is_some()
+                && !super::install::only_holds_projects(&root, &o.dir)
+        }),
     };
     let project = root.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     let record = Record { project, shallow, boxed: o.sandbox, ..Record::default() };
     let Some(line) = line else {
-        let why = format!(
-            "There are no tests here that Touchdown knows how to run. If there are, say how: {} check \"npm test\"",
-            shell::own_command()
-        );
+        let why = super::install::no_tests(&root, &o.dir, &format!("ref --last {last}"));
         return Ok(Record { why: Some(why), ..record });
     };
     let clean = redactor(&router, &root);
@@ -137,7 +137,7 @@ pub fn season(
         return Ok(Record { why: Some(why.into()), ..record });
     }
     let rules = router.config.read().unwrap().rules.clone();
-    let rules = rules.and(Rules::read(&brain.dir().join("rules.toml"))?);
+    let rules = rules.and(Rules::of_project(&root, &router.home().0)?);
     let mut notes = vec![];
     let cargo = line.starts_with("cargo test") && !line.contains("--workspace");
     if cargo && touchdown_brain::cargo_default(&root) {
@@ -155,6 +155,7 @@ pub fn season(
         point: Err(String::new()),
         repeated: true,
         unsteady: vec![],
+        brought: vec![],
         same_tests: false,
         alone: false,
         no_pytest: false,
@@ -427,6 +428,17 @@ impl Season<'_> {
         list(&files).any(is)
             || self.eyes.ask(&["cat-file", "-e", &format!("{commit}:{test}")]).is_ok()
             || self.eyes.ask(&["grep", "-q", "-I", "-F", "-e", title, commit, "--"]).is_ok()
+            || self.in_specs(commit, test)
+    }
+
+    /// RSpec and Crystal join the names of the groups and the test, so that no file has the whole name.
+    fn in_specs(&self, commit: &str, test: &str) -> bool {
+        let word = test.split(' ').next_back().unwrap_or(test);
+        let args = ["grep", "-l", "-z", "-I", "-F", "-e", word, commit, "--", "*_spec.rb", "*_spec.cr"];
+        let files = self.eyes.ask(&args).unwrap_or_default();
+        let test = joined(test);
+        // Each is `<commit>:<file>`.
+        list(&files).any(|f| self.eyes.ask(&["show", f]).is_ok_and(|t| specs(&t).contains(&test)))
     }
 
     /// Why a run says nothing at all.
@@ -437,6 +449,12 @@ impl Season<'_> {
         }
         if r.check.missing {
             return Some("A program that the tests need is not installed.".into());
+        }
+        if r.check.closed {
+            return Some(format!("No tests ran. {}", crate::cargo::CLOSED));
+        }
+        if let Some(u) = &r.check.unfetched {
+            return Some(u.untested());
         }
         if no_tests(&r.check.text, r.counts.passed) {
             return Some("No tests ran.".into());
@@ -790,6 +808,9 @@ fn copy_of(r: &Run) -> Run {
         ok: c.ok,
         timed_out: c.timed_out,
         missing: c.missing,
+        closed: c.closed,
+        unfetched: c.unfetched.clone(),
+        killed: c.killed,
         text: c.text.clone(),
         hint: c.hint.clone(),
         failed: c.failed.clone(),
@@ -943,6 +964,20 @@ fn needs(path: &str, text: &str, all: bool) -> String {
                 p.remove("version");
             }
             t.to_string()
+        }
+        // Each shard has a version of its own there, unlike the project's, which is not further in.
+        "shard.lock" => text.into(),
+        "shard.yml" => {
+            let mut asks = false;
+            let mut own = |l: &&str| {
+                if !l.starts_with([' ', '#']) && !l.trim().is_empty() {
+                    asks = l.starts_with("dependencies:")
+                        || l.starts_with("development_dependencies:")
+                        || all && l.starts_with("crystal:");
+                }
+                asks && !l.trim().is_empty() && !l.trim_start().starts_with('#')
+            };
+            text.lines().filter(|l| own(l)).collect::<Vec<_>>().join("\n")
         }
         _ => raw(),
     }
@@ -1119,6 +1154,30 @@ fn touched(diff: &str) -> Vec<usize> {
         }
     }
     out
+}
+
+/// RSpec writes `Cart#total` where Crystal has `Cart #total`.
+fn joined(name: &str) -> String {
+    name.replace(" #", "#").replace(" .", ".").replace(" ::", "::")
+}
+
+/// The full names of the tests in a file of RSpec or Crystal, by how far in each line is.
+fn specs(text: &str) -> Vec<String> {
+    static LINE: OnceLock<Regex> = OnceLock::new();
+    let line =
+        r#"^( *)(?:RSpec\.)?(describe|context|it|specify|example)[ (]+(?:"([^"]*)"|'([^']*)'|([\w:]+))"#;
+    let line = LINE.get_or_init(|| Regex::new(line).expect("built-in pattern"));
+    let (mut groups, mut names) = (Vec::<(usize, &str)>::new(), vec![]);
+    for c in text.lines().filter_map(|l| line.captures(l)) {
+        let deep = c[1].len();
+        let name = c.get(3).or(c.get(4)).or(c.get(5)).map_or("", |m| m.as_str());
+        groups.retain(|g| g.0 < deep);
+        groups.push((deep, name));
+        if !matches!(&c[2], "describe" | "context") {
+            names.push(joined(&groups.iter().map(|g| g.1).collect::<Vec<_>>().join(" ")));
+        }
+    }
+    names
 }
 
 /// What the source calls this test: the last part of its name.

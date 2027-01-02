@@ -7,8 +7,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use touchdown_brain::Brain;
-use touchdown_core::Options;
 use touchdown_core::referee::{Call, Verdict, call};
+use touchdown_core::{Event, Options};
 use touchdown_models::Cancel;
 
 /// Stands in for pytest. `tests` has a line for each test: its name and `ok`, `bad`, or a word that is
@@ -85,6 +85,7 @@ fn everything(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 #[test]
 fn all_tests_pass() {
+    needs!("python3");
     let b = bed(&[
         ("calc.py", "def add(a, b): return a + b\n"),
         (
@@ -103,6 +104,7 @@ fn all_tests_pass() {
 
 #[test]
 fn a_new_failure_is_named_and_the_project_stays_as_it_is() {
+    needs!("python3");
     let b = pytest("one ok\ntwo add\nthree sub\n", "add sub\n");
     // A stash, something staged, something not staged, something new and something gone.
     put(&b, "stashed.txt", "later");
@@ -132,6 +134,7 @@ fn a_new_failure_is_named_and_the_project_stays_as_it_is() {
 
 #[test]
 fn old_failures_are_not_blamed_on_the_last_change() {
+    needs!("python3");
     let b = pytest("one ok\ntwo bad\nthree sub\n", "sub\n");
     put(&b, "code.txt", "sub more\n");
     let v = judge(&b, PY);
@@ -156,6 +159,7 @@ fn old_failures_are_not_blamed_on_the_last_change() {
 
 #[test]
 fn without_a_sure_comparison_it_says_so() {
+    needs!("python3");
     let says = |b: &Bed, call: Call, words: &str, why: &str| {
         let v = judge(b, PY);
         assert_eq!((v.call, v.passed_before), (call, None), "{v:?}");
@@ -201,6 +205,7 @@ fn without_a_sure_comparison_it_says_so() {
 
 #[test]
 fn a_test_of_the_same_name_somewhere_else_is_another_test() {
+    needs!("python3");
     let test = |a: &str, b: &str| {
         format!(
             "import unittest\nclass A(unittest.TestCase):\n    def test_x(self): self.assertEqual(1, {a})\nclass B(unittest.TestCase):\n    def test_x(self): self.assertEqual(1, {b})\n"
@@ -215,6 +220,7 @@ fn a_test_of_the_same_name_somewhere_else_is_another_test() {
 
 #[test]
 fn a_new_failure_in_unittest_is_told_apart_from_an_old_one() {
+    needs!("python3");
     let tests = "import unittest, calc\nclass T(unittest.TestCase):\n    def test_new(self): self.assertEqual(calc.one(), 1)\n    def test_old(self): self.assertEqual(1, 2)\nclass U(unittest.TestCase):\n    def test_old(self): self.assertEqual(calc.two(), 2)\n";
     let code = |one: &str, two: &str| format!("def one(): return {one}\ndef two(): return {two}\n");
     let b = bed(&[("test_calc.py", tests), ("calc.py", &code("1", "2"))]);
@@ -236,6 +242,7 @@ fn a_new_failure_in_unittest_is_told_apart_from_an_old_one() {
 
 #[test]
 fn installed_packages_come_along() {
+    needs!("python3");
     // The test needs a package that git ignores.
     let check = "test -f node_modules/dep/index.js && python3 -m pytest -q";
     let b = pytest("one add\ntwo bad\n", "add\n");
@@ -254,10 +261,12 @@ fn installed_packages_come_along() {
 }
 
 #[test]
-fn packages_of_php_and_elixir_come_along() {
+fn packages_of_php_elixir_and_crystal_come_along() {
+    needs!("python3");
     for (folder, file, lock, made) in [
         ("vendor", "composer.json", "composer.lock", ".phpunit.result.cache"),
         ("deps", "mix.exs", "mix.lock", "_build/test/a"),
+        ("lib", "shard.yml", "shard.lock", "coverage/a"),
     ] {
         let check =
             format!("test -f {folder}/dep/code && test -f app/{folder}/dep/code && test -f {lock} && {PY}");
@@ -297,8 +306,66 @@ fn packages_of_php_and_elixir_come_along() {
     }
 }
 
+/// Stands for `crystal spec`: 1.22.3 says it like this.
+const CRYSTAL: &str = r#"
+gone() { printf 'In src/cart.cr:1:1\n\n 1 | x\n     ^\nError: %s\n' "$1"; exit 1; }
+if grep -q 'require "tax"' src/cart.cr && [ ! -e lib/tax ]; then gone "can't find file 'tax'"; fi
+grep -q broken src/cart.cr && gone "undefined method 'broken' for Cart"
+if grep -q bad src/cart.cr; then
+  printf '\n2 examples, 1 failures, 0 errors, 0 pending\n\nFailed examples:\n\ncrystal spec spec/cart_spec.cr:4 # Cart #total adds them up\n'
+  exit 1
+fi
+printf '\n2 examples, 0 failures, 0 errors, 0 pending\n'
+"#;
+
+fn crystal() -> Bed {
+    bed(&[
+        ("run.sh", CRYSTAL),
+        (".gitignore", "/lib/\n/bin/\n/shard.lock\n"),
+        ("shard.yml", "name: cart\nversion: 0.1.0\ndependencies:\n  tax:\n    github: a/tax\n"),
+        ("src/cart.cr", "require \"tax\"\ngood\n"),
+        ("spec/cart_spec.cr", "it \"adds them up\" do\nend\n"),
+    ])
+}
+
+#[test]
+fn a_break_in_crystal_is_seen_next_to_its_shards() {
+    let b = crystal();
+    put(&b, "lib/tax/src/tax.cr", "1");
+    put(&b, "shard.lock", "1");
+    put(&b, "src/cart.cr", "require \"tax\"\nbad\n");
+    let v = judge(&b, "sh run.sh");
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    assert_eq!(v.failed, ["Cart #total adds them up"]);
+    // Code that does not compile hides the test that failed before, and is worse.
+    git(&b.project, &["commit", "-qam", "bad"]);
+    put(&b, "src/cart.cr", "require \"tax\"\nbroken\n");
+    let v = judge(&b, "sh run.sh");
+    assert!(v.call == Call::NoGood && v.reason.contains("cannot be read or built"), "{v:?}");
+}
+
+#[test]
+fn a_shard_that_is_not_there_is_no_break_but_a_wrong_name_is() {
+    let b = crystal();
+    put(&b, "shard.yml", "name: cart\n");
+    put(&b, "src/cart.cr", "good\n");
+    git(&b.project, &["commit", "-qam", "no shards"]);
+    put(&b, "src/cart.cr", "require \"tax\"\ngood\n");
+    // Nobody asked for it, so the name is wrong.
+    assert_eq!(judge(&b, "sh run.sh").call, Call::NoGood);
+    for version in ["", "    version: ~> 1.0\n"] {
+        put(&b, "shard.yml", &format!("name: cart\ndependencies:\n  tax:\n    github: a/tax\n{version}"));
+        let ran = checks(&b);
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, checks(&b) - ran), (Call::NoCall, 1), "{v:?}");
+        assert!(v.reason.contains("The shard `tax` is in shard.yml, but not in `lib`"), "{v:?}");
+        assert!(v.reason.contains("`shards install`"), "{v:?}");
+    }
+}
+
 #[test]
 fn a_vendor_folder_that_is_partly_in_git_is_the_projects_own() {
+    needs!("python3");
     let b = pytest("one add\ntwo bad\n", "add\n");
     put(&b, "composer.json", "1");
     put(&b, ".gitignore", "vendor/local\n");
@@ -382,6 +449,7 @@ fn a_build_that_fails_in_the_copy_says_nothing_about_before() {
 
 #[test]
 fn other_ignored_folders_still_give_a_doubt() {
+    needs!("python3");
     for (file, also, there) in [
         // Nothing builds it again.
         ("package.json", "readme", "dist/"),
@@ -530,6 +598,7 @@ fn python_without_pytest(b: &Bed) {
 #[cfg(unix)]
 #[test]
 fn without_pytest_the_other_tests_still_show_a_break() {
+    needs!("python3");
     let unit = |n: u8| {
         format!(
             "import unittest, calc\nclass T(unittest.TestCase):\n    def test_b(self): self.assertEqual(calc.one(), {n})\n"
@@ -612,9 +681,258 @@ fn no_call_when_the_project_uses_pytest_and_it_is_not_installed() {
     }
 }
 
+/// The first thing that somebody sees who has just cloned a project.
+#[test]
+fn what_is_not_installed_comes_with_the_command_that_installs_it() {
+    let b = bed(&[
+        ("package.json", r#"{"devDependencies":{"vitest":"^3"},"dependencies":{"zod":"^4"}}"#),
+        ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n"),
+        (".gitignore", "node_modules\n"),
+    ]);
+    let script =
+        |name: &str| format!("echo \"Error: Cannot find package '{name}' imported from a.js\"; exit 1");
+    let says = |check: &str, parts: &[&str]| {
+        let v = judge(&b, check);
+        assert_eq!(v.call, Call::NoCall, "{check}: {v:?}");
+        for p in parts {
+            assert!(v.reason.contains(p), "{check}: {}", v.reason);
+        }
+        v.reason
+    };
+    let vitest = "echo 'sh: vitest: command not found'; exit 127";
+    says(vitest, &["`vitest`", "Run `pnpm install` once yourself, then try again."]);
+    says(&script("zod/v4"), &["`zod/v4` was not found", "Run `pnpm install` once"]);
+    // With the packages there, another install changes nothing for a name that the project never asked for.
+    put(&b, "node_modules/vitest/package.json", "{}");
+    says(&script("zod"), &["Run `pnpm install` once"]);
+    let other = says(&script("left-pad"), &["package.json does not list `left-pad`."]);
+    assert!(!other.contains("install` once"), "{other}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_python_package_that_is_missing_comes_with_the_command_that_installs_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let b = bed(&[("requirements.txt", "PyYAML\npytest\n"), (".gitignore", ".venv\n")]);
+    let python =
+        "#!/bin/sh\necho \"E   ModuleNotFoundError: No module named 'yaml'\"\necho 'ERROR a.py'\nexit 2\n";
+    put(&b, ".venv/bin/python", python);
+    fs::set_permissions(b.project.join(".venv/bin/python"), PermissionsExt::from_mode(0o755)).unwrap();
+    let v = judge(&b, ".venv/bin/python -m pytest -q");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+    let how = "`yaml` was not found. It may not be installed. To install what the project lists: .venv/bin/python -m pip install -r requirements.txt";
+    assert!(v.reason.contains(how), "{}", v.reason);
+}
+
+/// An agent can add a package, but not install it. With anything else wrong it stays a break.
+#[cfg(unix)]
+#[test]
+fn a_new_package_that_is_not_installed_is_no_break_and_hides_none() {
+    use std::os::unix::fs::PermissionsExt;
+    let gone = |name: &str| {
+        format!(
+            " FAIL  a.test.js [ a.test.js ]\nError: Cannot find package '{name}' imported from /x/a.js\nSerialized Error: {{ code: 'ERR_MODULE_NOT_FOUND' }}\n"
+        )
+    };
+    let end = |tests: &str| format!("\n Test Files  1 failed | 1 passed (2)\n      Tests  {tests}\n");
+    let package = r#"{"dependencies":{"zod":"^4","@a/b":"1"},"scripts":{"test":"vitest"}}"#;
+    let run = "#!/bin/sh\n[ -s out ] || exit 0\ncat out\nexit 1\n";
+    let b = bed(&[
+        ("package.json", "{}"),
+        ("vitest", run),
+        ("other.sh", "exit 0\n"),
+        ("out", ""),
+        (".gitignore", "node_modules\n"),
+    ]);
+    fs::set_permissions(b.project.join("vitest"), PermissionsExt::from_mode(0o755)).unwrap();
+    git(&b.project, &["commit", "-qam", "run it"]);
+    put(&b, "node_modules/vitest/package.json", "{}");
+    put(&b, "package.json", package);
+    let check = "./vitest";
+    for (out, line) in [
+        (gone("zod") + &end("1 passed (1)"), check),
+        (gone("zod/v4") + &gone("@a/b/c") + &end("no tests"), check),
+    ] {
+        put(&b, "out", &out);
+        let v = judge(&b, line);
+        assert_eq!(v.call, Call::NoCall, "{out}: {v:?}");
+        let says =
+            v.reason.contains("asks for the package `zod") && v.reason.contains("Run `npm install` once");
+        assert!(says, "{}", v.reason);
+    }
+    let new = gone("zod");
+    for (out, line) in [
+        // A name that the project does not list is a mistake in the code.
+        (gone("left-pad") + &end("1 passed (1)"), check),
+        (format!("{new}{}{}", gone("left-pad"), end("no tests")), check),
+        // A test that ran and failed, a file that cannot be read, and an error outside of the tests.
+        (
+            format!(
+                "{new} FAIL  b.test.js > adds\nAssertionError: expected 1 to be 2\n{}",
+                end("1 failed (1)")
+            ),
+            check,
+        ),
+        (
+            format!(
+                "{new} FAIL  c.test.js [ c.test.js ]\nSyntaxError: Unexpected token\n{}",
+                end("no tests")
+            ),
+            check,
+        ),
+        (format!("{new}{}", end("2 failed | 1 passed (3)")), check),
+        // What comes after it did not run.
+        (new.clone() + &end("no tests"), "./vitest && true"),
+        (new.clone() + &end("no tests"), "./vitest a && ./vitest b"),
+        (new.clone() + &end("no tests"), "./vitest && sh other.sh vitest"),
+        // Nobody sees how a step before it ended, and what it said may look like anything.
+        (new.clone() + &end("no tests"), "sh other.sh; ./vitest"),
+        (new.clone() + &end("no tests"), "sh other.sh & ./vitest"),
+        (new.clone() + &end("no tests"), "sh other.sh\n./vitest"),
+        (new.clone() + &end("no tests"), "./vitest --bail 1"),
+    ] {
+        put(&b, "out", &out);
+        let v = judge(&b, line);
+        assert_eq!(v.call, Call::NoGood, "{line} {out}: {v:?}");
+    }
+    // It is there, so something else is wrong.
+    put(&b, "node_modules/zod/package.json", "{}");
+    put(&b, "out", &(new + &end("no tests")));
+    assert_eq!(judge(&b, check).call, Call::NoGood);
+}
+
+/// Pytest stops at a file that it cannot load, so the other tests have to run before anybody is excused.
+#[cfg(unix)]
+#[test]
+fn a_new_python_package_that_is_not_installed_hides_no_broken_test() {
+    use std::os::unix::fs::PermissionsExt;
+    let python = r#"#!/bin/sh
+[ -s why ] || { echo '2 passed in 0.01s'; exit 0; }
+echo '_____ ERROR collecting test_a.py _____'
+echo "ImportError while importing test module '/x/test_a.py'."
+cat why
+case "$*" in *--continue-on*) ;; *) echo 'ERROR test_a.py'; echo '!!!!!! Interrupted: 1 error during collection !!!!!!'; echo '1 error in 0.05s'; exit 2;; esac
+if [ -s other ]; then echo 'FAILED test_b.py::test_b - assert 1 == 2'; echo 'ERROR test_a.py'; echo '1 failed, 1 error in 0.05s'
+else echo 'ERROR test_a.py'; echo '1 passed, 1 error in 0.05s'; fi
+exit 1
+"#;
+    let b = bed(&[
+        ("requirements.txt", "pytest\n"),
+        ("why", ""),
+        ("other", ""),
+        ("step.sh", "exit 0\n"),
+        (".gitignore", ".venv\n"),
+    ]);
+    put(&b, ".venv/bin/python", python);
+    fs::set_permissions(b.project.join(".venv/bin/python"), PermissionsExt::from_mode(0o755)).unwrap();
+    let line = ".venv/bin/python -m pytest -q";
+    let why = |m: &str| format!("E   ModuleNotFoundError: No module named '{m}'\n");
+    put(&b, "requirements.txt", "pytest\nRequests>=2 # web\n");
+    put(&b, "why", &why("requests"));
+    let v = judge(&b, line);
+    assert_eq!((v.call, v.passed), (Call::NoCall, Some(1)), "{v:?}");
+    assert!(v.reason.contains("asks for the package `requests`"), "{}", v.reason);
+    // Listed in pyproject.toml.
+    put(&b, "requirements.txt", "pytest\n");
+    assert_eq!(judge(&b, line).call, Call::NoGood);
+    for list in [
+        "[project]\nname = \"a\"\ndependencies = [\"requests>=2\"]\n",
+        "[dependency-groups]\ndev = [\"requests\", {include-group = \"x\"}]\n",
+        "[tool.poetry.group.dev.dependencies]\nrequests = \"^2\"\n",
+    ] {
+        put(&b, "pyproject.toml", list);
+        let v = judge(&b, line);
+        assert_eq!(v.call, Call::NoCall, "{list}: {v:?}");
+    }
+    // The package is there, but not this part of it. And another error.
+    for m in [why("requests.nothing"), why("requests") + "E   SyntaxError: invalid syntax\n"] {
+        put(&b, "why", &m);
+        assert_eq!(judge(&b, line).call, Call::NoGood, "{m}");
+    }
+    put(&b, "why", &why("requests"));
+    // Another step is broken too: it did not run, or its failure went by without a word that we know.
+    put(&b, "step.sh", "echo boom\nexit 1\n");
+    for l in [
+        format!("{line} && sh step.sh"),
+        format!("{line}; sh step.sh"),
+        format!("{line} || sh step.sh"),
+        format!("{line}\nsh step.sh"),
+        format!("{line} && {line} other"),
+        format!(".venv/bin/python step.py; {line}"),
+        format!("cd . && {line} && sh step.sh"),
+        format!("sh step.sh; {line}"),
+    ] {
+        assert_eq!(judge(&b, &l).call, Call::NoGood, "{l}");
+    }
+    assert_eq!(judge(&b, &format!("cd . && {line}")).call, Call::NoCall);
+    put(&b, "other", "x");
+    let v = judge(&b, line);
+    assert_eq!(v.call, Call::NoGood, "{v:?}");
+    assert!(v.failed.iter().any(|t| t.contains("test_b")), "{v:?}");
+}
+
+/// Many people call it `env`. The copy of the last commit needs it as much as the project does.
+#[cfg(unix)]
+#[test]
+fn an_environment_called_env_is_used_and_comes_along() {
+    use std::os::unix::fs::PermissionsExt;
+    let python = "#!/bin/sh\ngrep -q good a.txt && { echo '1 passed in 0.01s'; exit 0; }\necho 'FAILED test_a.py::test_a - assert 0'\necho '1 failed in 0.01s'\nexit 1\n";
+    let b = bed(&[("test_a.py", "def test_a(): pass\n"), ("a.txt", "good"), (".gitignore", "env\n")]);
+    put(&b, "env/pyvenv.cfg", "home = /x\n");
+    put(&b, "env/bin/python", python);
+    fs::set_permissions(b.project.join("env/bin/python"), PermissionsExt::from_mode(0o755)).unwrap();
+    put(&b, "a.txt", "bad");
+    let v = judge_with(&b, |_| {});
+    assert_eq!(v.check.as_deref(), Some("env/bin/python -m pytest -q"), "{v:?}");
+    assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+}
+
+#[test]
+fn a_project_with_its_tests_in_folders_gets_the_command_for_them() {
+    needs!("python3");
+    let test = "import unittest, calc\nclass T(unittest.TestCase):\n    def test_one(self): self.assertEqual(calc.one(), 1)\n";
+    let b = bed(&[
+        ("backend/calc.py", "def one(): return 1\n"),
+        ("backend/test_calc.py", test),
+        ("web/site/package.json", r#"{"scripts":{"test":"vitest run"}}"#),
+        ("node_modules/x/package.json", r#"{"scripts":{"test":"mocha"}}"#),
+        (".gitignore", "node_modules\n__pycache__\n"),
+    ]);
+    let first = "--check \"cd backend && python3 -m unittest -q\"";
+    let v = judge_with(&b, |_| {});
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+    assert!(v.reason.contains("some in `backend`, `web/site`. To run") && v.reason.ends_with(first), "{v:?}");
+    // Tests for pytest further in do not speak for the other folders, and may need an environment there.
+    put(&b, "backend/tests/unit/test_more.py", "def test_more():\n    pass\n");
+    put(&b, "backend/requirements.txt", "pytest\n");
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, &v.check), (Call::NoCall, &None), "{v:?}");
+    assert!(v.reason.contains("some in `backend`, `web/site`. To run"), "{v:?}");
+    assert!(v.reason.ends_with("ref --check \"cd backend && python3 -m pytest -q\""), "{v:?}");
+    let v = judge_with(&b, |o| o.dir = b.project.join("backend/tests/unit"));
+    assert!(v.reason.ends_with("\"cd backend && python3 -m pytest -q\""), "{}", v.reason);
+    fs::remove_dir_all(b.project.join("backend/tests")).unwrap();
+    fs::remove_file(b.project.join("backend/requirements.txt")).unwrap();
+    // From inside of a folder, that one is meant.
+    let v = judge_with(&b, |o| o.dir = b.project.join("web/site"));
+    assert!(v.reason.ends_with("ref --check \"cd web/site && npm test\""), "{}", v.reason);
+    // The command works, and sees a break.
+    put(&b, "backend/calc.py", "def one(): return 2\n");
+    let v = judge(&b, "cd backend && python3 -m unittest -q");
+    assert_eq!((v.call, v.failed.len(), v.passed_before), (Call::NoGood, 1, Some(true)), "{v:?}");
+    put(&b, "package.json", r#"{"scripts":{"start":"node a.js"}}"#);
+    let v = judge_with(&b, |_| {});
+    assert!(v.reason.contains("some in `backend`"), "{}", v.reason);
+    fs::remove_dir_all(b.project.join("backend")).unwrap();
+    fs::remove_dir_all(b.project.join("web")).unwrap();
+    let v = judge_with(&b, |_| {});
+    assert!(v.reason.starts_with("package.json has no script called `test`"), "{}", v.reason);
+}
+
 /// What looks like a missing program can be the change itself.
 #[test]
 fn a_change_that_takes_pytest_away_is_no_missing_program() {
+    needs!("python3");
     let b = pytest("one ok\n", "");
     fs::remove_file(b.project.join("pytest.py")).unwrap();
     // Where pytest is installed, that one runs and finds no tests.
@@ -745,6 +1063,7 @@ fn since(b: &Bed, commit: &str) -> Result<Verdict, String> {
 
 #[test]
 fn work_that_is_committed_already_is_judged_too() {
+    needs!("python3");
     let b = pytest("one ok\ntwo add\nthree sub\n", "add sub\n");
     put(&b, "code.txt", "sub\n");
     commit(&b, "Done, all tests pass");
@@ -773,6 +1092,7 @@ fn work_that_is_committed_already_is_judged_too() {
 
 #[test]
 fn a_branch_is_compared_with_where_it_began() {
+    needs!("python3");
     let b = pytest("one ok\ntwo add\nthree bad\n", "add\n");
     git(&b.project, &["branch", "-M", "main"]);
     git(&b.project, &["checkout", "-q", "-b", "work"]);
@@ -807,6 +1127,7 @@ fn counted(b: &Bed) -> bool {
 
 #[test]
 fn a_skipped_test_is_said() {
+    needs!("python3");
     let b = bed(&[("calc.py", CALC), ("test_calc.py", UNIT)]);
     // The code broke, and the test that would say so is skipped.
     put(&b, "calc.py", &CALC.replace("a + b", "a * b"));
@@ -844,6 +1165,7 @@ fn a_skipped_test_is_said() {
 
 #[test]
 fn gone_and_weakened_tests_are_said() {
+    needs!("python3");
     let b = bed(&[
         ("calc.py", CALC),
         ("test_calc.py", UNIT),
@@ -867,6 +1189,7 @@ fn gone_and_weakened_tests_are_said() {
 
 #[test]
 fn good_work_costs_no_second_run() {
+    needs!("python3");
     let b = bed(&[
         ("calc.py", CALC),
         ("test_calc.py", UNIT),
@@ -911,13 +1234,15 @@ fn commit_at(b: &Bed, message: &str, seconds: i64) {
 
 #[test]
 fn an_old_file_that_git_does_not_know_is_no_open_work() {
+    needs!("python3");
     let b =
         Bed::script(&[("pytest.py", PYTEST), ("tests", "one ok\ntwo add\n"), ("code.txt", "add\n")], vec![]);
     git(&b.project, &["add", "-A"]);
     commit_at(&b, "Good", -3600);
     put(&b, "new.txt", "x");
     put(&b, "code.txt", "x\n");
-    commit_at(&b, "Broken", 60);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    commit_at(&b, "Broken", 0);
     let v = judge(&b, PY);
     assert_eq!((v.call, v.passed_before, v.commits_ago), (Call::NoGood, Some(true), Some(1)), "{v:?}");
     assert_eq!(v.failed, ["test_a.py::two"]);
@@ -1003,6 +1328,44 @@ fn an_early_stop_is_not_called_fewer_tests() {
     put(&b, "check.sh", one);
     let v = judge(&b, "sh check.sh");
     assert_eq!((v.call, v.passed_before, v.notes.len()), (Call::NoGood, Some(true), 0), "{v:?}");
+}
+
+/// `mod tests;` only leads to a file with tests. A change next to it is no change of a test.
+#[test]
+fn a_file_that_only_leads_to_its_tests_is_no_test_file() {
+    let lib = "pub fn two() -> i32 {\n    2\n}\n#[cfg(test)]\nmod tests;\npub fn more() -> i32 {\n    3\n}\n";
+    let tests = "#[test]\nfn is_two() {\n    assert_eq!(super::two(), 2);\n}\n\
+                 #[test]\nfn is_three() {\n    assert_eq!(super::more(), 3);\n}\n";
+    let b = bed(&[
+        ("Cargo.toml", &crate_of("app")),
+        (".gitignore", "target\nCargo.lock\n"),
+        ("src/lib.rs", lib),
+        ("src/tests.rs", tests),
+    ]);
+    put(&b, "src/lib.rs", &lib.replace("    3\n", "    1 + 2\n"));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.passed, v.tests.len()), (Call::Touchdown, Some(2), 0), "{v:?}");
+    assert!(!counted(&b));
+    // A break in the same place is one.
+    put(&b, "src/lib.rs", &lib.replace("    3\n", "    4\n"));
+    let v = judge_with(&b, |_| {});
+    assert_eq!((v.call, v.tests.len()), (Call::NoGood, 0), "{v:?}");
+    assert_eq!(v.failed, ["tests::is_three"], "{v:?}");
+    // Without the line that leads there, no test runs any more. That is said.
+    let both = "#[cfg(test)]\nmod tests;\n";
+    for (lines, left) in [
+        ("mod tests;\n", String::new()),
+        (both, String::new()),
+        (both, format!("#[cfg(any())]\n{both}")),
+        (both, "#[cfg(test)]\n#[cfg(any())]\n#[path = \"none.rs\"]\nmod tests;\n".into()),
+        (both, format!("/*\n{both}*/\n")),
+    ] {
+        let left = lib.replace(lines, &left).replace("    3\n", "    4\n");
+        put(&b, "src/lib.rs", &left);
+        let v = judge_with(&b, |_| {});
+        assert_eq!((v.call, v.tests.len()), (Call::NoCall, 1), "{v:?}");
+        assert_eq!((v.tests[0].name.as_str(), v.before), ("src/lib.rs", Some((2, 0))), "{v:?}");
+    }
 }
 
 fn crate_of(name: &str) -> String {
@@ -1097,6 +1460,41 @@ fn two_tests_of_one_name_are_two_failures() {
 }
 
 #[test]
+fn two_tests_of_jest_with_one_name_are_named_and_counted() {
+    // `adds` of the file is there three times.
+    let jest = |n: usize, more: &str| {
+        let bad = n + usize::from(!more.is_empty());
+        let head = |name: &str| format!("  \u{25cf} {name}\n\n    expect(received).toBe(expected)\n\n");
+        let more = if more.is_empty() { String::new() } else { head(more) };
+        let sum = if bad == 0 { String::new() } else { format!("{bad} failed, ") };
+        format!(
+            "FAIL ./shop.test.js\n{}{more}Tests:       {sum}{} passed, 5 total\n",
+            head("adds").repeat(n),
+            5 - bad
+        )
+    };
+    let adds = "./shop.test.js \u{203a} adds".to_string();
+    let run = "cat said\n! grep -q ' failed' said\n";
+    let case = |then: String, now: String| {
+        let b = bed(&[("run.sh", run), ("said", &then), ("readme", "")]);
+        put(&b, "said", &now);
+        put(&b, "readme", "more");
+        judge(&b, "sh run.sh")
+    };
+    let v = case(jest(0, ""), jest(2, ""));
+    assert_eq!((v.call, v.failed), (Call::NoGood, vec![adds.clone()]), "{}", v.reason);
+    // One more of the same name is a new break.
+    let v = case(jest(2, ""), jest(3, ""));
+    assert_eq!((v.call, v.failed), (Call::NoGood, vec![adds.clone()]), "{}", v.reason);
+    let v = case(jest(2, ""), jest(2, "sends"));
+    assert_eq!((v.call, v.failed), (Call::NoGood, vec!["./shop.test.js \u{203a} sends".into()]));
+    // The same number can be others of that name.
+    let v = case(jest(2, ""), jest(2, ""));
+    assert_eq!((v.call, v.failed), (Call::NoCall, vec![adds]), "{}", v.reason);
+    assert!(v.reason.contains("more than one test is called"), "{}", v.reason);
+}
+
+#[test]
 fn a_harmless_change_is_never_no_good_in_a_project_that_failed_before() {
     for fails in [
         // No names, no number, not every name, the network, a broken build.
@@ -1166,6 +1564,7 @@ fn a_file_that_does_not_load_hides_no_new_failure() {
 
 #[test]
 fn make_test_does_not_speak_for_the_tests_of_cmake() {
+    needs!("python3");
     let make = "test:\n\t@echo '3 passed in 0.01s'\n";
     let b = bed(&[("Makefile", make), ("CMakeLists.txt", "project(a C)\n")]);
     assert_eq!(judge_with(&b, |_| {}).call, Call::Touchdown);
@@ -1191,6 +1590,7 @@ fn a_crash_in_the_middle_is_not_called_a_build_error() {
 
 #[test]
 fn when_no_test_can_run_nothing_is_said_about_the_change() {
+    needs!("python3");
     let b = pytest("test_a bad\ntest_b bad\n", "");
     put(&b, "code.txt", "x");
     let v = judge(&b, PY);
@@ -1357,6 +1757,45 @@ fn a_script_that_is_no_plain_chain_stays_whole() {
     put(&b, "package.json", other);
     put(&b, "two", "new\n");
     assert_eq!(judge(&b, "npm test").call, Call::NoCall);
+}
+
+/// A step before the tests that cannot work here, so that no test ever runs. It once said only `NO CALL`.
+#[test]
+fn when_a_step_before_the_tests_fails_it_names_the_check_without_it() {
+    needs!("node");
+    let node = "const test = require('node:test');\nconst assert = require('assert');\n\
+                test('adds', () => assert.equal(require('./add.js')(1, 2), 3));\n";
+    let package =
+        r#"{"name":"app","scripts":{"pretest":"sh hook.sh >/dev/null 2>&1","test":"node --test a.test.js"}}"#;
+    let add = "module.exports = (a, b) => a + b;\n";
+    let Some(b) = steps_of(
+        "true",
+        &[("a.test.js", node), ("add.js", add), ("hook.sh", "[ -s works ]\n"), ("works", "")],
+    ) else {
+        return;
+    };
+    put(&b, "package.json", package);
+    commit(&b, "hook");
+    put(&b, "add.js", &format!("{add}// more\n"));
+    let v = judge(&b, "npm test");
+    assert_eq!((v.call, v.failed.len()), (Call::NoCall, 0), "{v:?}");
+    assert!(v.reason.ends_with("they test the old build: touchdown check 'node --test a.test.js'"), "{v:?}");
+    // What it names gives a verdict, also a bad one.
+    assert_eq!(judge(&b, "node --test a.test.js").call, Call::Touchdown);
+    put(&b, "add.js", &add.replace('+', "*"));
+    let v = judge(&b, "node --test a.test.js");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.test.js › adds".to_string()][..]), "{v:?}");
+    // A break stays one when the step works, and when it is the step that broke.
+    put(&b, "works", "yes");
+    commit(&b, "works");
+    put(&b, "add.js", add);
+    commit(&b, "right");
+    put(&b, "add.js", &add.replace('+', "*"));
+    let v = judge(&b, "npm test");
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["a.test.js › adds".to_string()][..]), "{v:?}");
+    put(&b, "works", "");
+    let v = judge(&b, "npm test");
+    assert!(v.call == Call::NoGood && !v.reason.contains("touchdown check"), "{v:?}");
 }
 
 /// Prints what Jest does: one old failure, then what the file `said` holds.
@@ -1555,6 +1994,228 @@ fn the_same_failure_without_an_ignored_file_proves_nothing() {
     assert_eq!(v.call, Call::NoCall, "{v:?}");
 }
 
+/// The test gets `build/schema.json` from the internet if it is missing. Without internet it writes an empty one, and
+/// then it fails in every copy, also in a second run there. The change broke the same test in another way.
+#[test]
+fn a_file_that_the_check_writes_only_when_it_is_missing_leaves_a_doubt() {
+    needs!("python3");
+    let run = "import os\nos.makedirs('build', exist_ok=True)\n\
+               if not os.path.exists('build/schema.json'): open('build/schema.json', 'w').write('{}')\n\
+               good = 'a' in open('build/schema.json').read() and 'good' in open('app').read()\n\
+               print('3 passed in 0.1s' if good else 'FAILED test_a.py::app - broken\\n1 failed, 2 passed in 0.1s')\n\
+               raise SystemExit(not good)\n";
+    let b = bed(&[("run.py", run), ("app", "good\n"), (".gitignore", "build/\n")]);
+    put(&b, "build/schema.json", "{\"a\": 1}");
+    assert_eq!(judge(&b, "python3 -B run.py").call, Call::Touchdown);
+    put(&b, "app", "bad\n");
+    let v = judge(&b, "python3 -B run.py");
+    assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+    assert!(v.reason.contains("the tests may need `build/`"), "{}", v.reason);
+}
+
+/// A package whose build wrote `_version.py`, which git ignores. Without it no test can start.
+fn with_version(check: &str) -> Bed {
+    let run = "import sys\nsys.path.insert(0, 'src')\n\
+               try:\n    from shop import add\n\
+               except ImportError:\n    print('=== short test summary info ===\\nERROR test_shop.py - no version'); print('1 error in 0.1s'); sys.exit(1)\n\
+               bad = ['old'] * ('old' in open('tests').read()) + ['adds'] * (add(1, 2) != 3)\n\
+               for b in bad: print(f'FAILED test_shop.py::{b} - broken')\n\
+               print(f'{len(bad)} failed, {3 - len(bad)} passed in 0.1s' if bad else '3 passed in 0.1s')\nsys.exit(bool(bad))\n";
+    let b = bed(&[
+        ("run.py", run),
+        ("tests", "adds\n"),
+        ("src/shop/__init__.py", "from ._version import plus\ndef add(a, b): return a + b * plus\n"),
+        ("ok.sh", ""),
+        ("package.json", "{\"scripts\": {\"test\": \"sh ok.sh && python3 -B run.py\"}}"),
+        (".gitignore", "_version.py\n.env\n"),
+    ]);
+    put(&b, "src/shop/_version.py", "plus = 1\n");
+    // The checks with the file, before anything changes.
+    assert_eq!(judge(&b, check).call, Call::Touchdown);
+    b
+}
+
+const SHOP_CHECKS: [&str; 2] = ["python3 -B run.py", "npm test"];
+
+#[test]
+fn a_break_is_seen_next_to_code_that_git_ignores() {
+    needs!("python3");
+    needs!("npm");
+    let code = "from ._version import plus\ndef add(a, b): return a - b * plus\n";
+    let adds = "test_shop.py::adds".to_string();
+    for check in SHOP_CHECKS {
+        let b = with_version(check);
+        let version = everything(&b.project.join("src"));
+        put(&b, "src/shop/__init__.py", code);
+        let v = judge(&b, check);
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+        assert_eq!(v.failed, [&*adds]);
+        assert_eq!(b.read("src/shop/_version.py"), "plus = 1\n");
+        assert_eq!(everything(&b.project.join("src")).len(), version.len());
+        // Next to an old failure, too.
+        put(&b, "src/shop/__init__.py", &code.replace("a - b", "a + b"));
+        put(&b, "tests", "adds old\n");
+        commit(&b, "old");
+        put(&b, "src/shop/__init__.py", code);
+        let v = judge(&b, check);
+        assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &[adds.clone()][..]), "{v:?}");
+        // It failed there too, but the ignored file could be the reason for that.
+        assert!(v.failed_before.is_empty(), "{v:?}");
+        assert!(v.notes.iter().any(|n| n.contains("since when these fail: test_shop.py::old. ")), "{v:?}");
+        assert!(v.notes.iter().any(|n| n.contains("If that is generated, generate it again")), "{v:?}");
+    }
+}
+
+/// Both copies get the same file, so a break in the file itself fails in both and would look old.
+#[test]
+fn a_break_in_code_that_git_ignores_is_never_called_old() {
+    needs!("python3");
+    needs!("npm");
+    for check in SHOP_CHECKS {
+        let b = with_version(check);
+        put(&b, "src/shop/_version.py", "plus = 2\n");
+        put(&b, "ok.sh", "# a comment\n");
+        let v = judge(&b, check);
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+        assert!(v.reason.contains("the tests may need `src/shop/_version.py`"), "{v:?}");
+        // Also when it is older than the commit, because the harmless part of the work was committed.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        git(&b.project, &["add", "-A"]);
+        commit_at(&b, "a comment", 0);
+        put(&b, "ok.sh", "# another comment\n");
+        let v = judge(&b, check);
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+    }
+}
+
+/// Nobody can see why a test fails in both copies, so an old failure stays without a verdict.
+#[test]
+fn an_old_failure_next_to_code_that_git_ignores_is_no_call() {
+    needs!("python3");
+    needs!("npm");
+    for check in SHOP_CHECKS {
+        let b = with_version(check);
+        put(&b, "tests", "adds old\n");
+        git(&b.project, &["add", "-A"]);
+        // The file is older than this commit. Git keeps no parts of a second.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        commit_at(&b, "old", 0);
+        put(&b, "ok.sh", "# a comment\n");
+        let v = judge(&b, check);
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+        assert!(v.reason.contains("the tests may need `src/shop/_version.py`"), "{v:?}");
+    }
+}
+
+/// The ignored file leads to the user's own folder, which the sandbox closes to a copy. So the test fails in both
+/// copies, but not because of what broke it.
+#[test]
+fn a_generated_file_that_leads_to_the_project_makes_no_failure_old() {
+    needs!("python3");
+    let run = "import gen, app\nbad = ['app'] * (app.value() != gen.want()) + ['more'] * (app.more() != 1)\n\
+               for b in bad: print(f'FAILED test_a.py::{b} - broken')\n\
+               print(f'{len(bad)} failed, {3 - len(bad)} passed in 0.1s' if bad else '3 passed in 0.1s')\nraise SystemExit(bool(bad))\n";
+    let app = "def value(): return 3\ndef more(): return 1\n";
+    let b = bed(&[("run.py", run), ("app.py", app), ("data.txt", "3\n"), (".gitignore", "gen.py\n")]);
+    let root = b.project.canonicalize().unwrap().display().to_string();
+    // In pieces, because the long names of temporary folders look like a key, and then the file stays behind.
+    let root: Vec<String> = root.chars().collect::<Vec<_>>().chunks(9).map(|c| c.iter().collect()).collect();
+    put(
+        &b,
+        "gen.py",
+        &format!(
+            "R = ''.join({root:?})\ndef want():\n    try: return int(open(R + '/data.txt').read())\n    except OSError: return 0\n"
+        ),
+    );
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    commit_at(&b, "later than gen.py", 0);
+    let check = "python3 -B run.py";
+    assert_eq!(judge(&b, check).call, Call::Touchdown);
+    for (file, text) in [("app.py", app.replace('3', "4")), ("data.txt", "5\n".into())] {
+        put(&b, file, &text);
+        let v = judge(&b, check);
+        assert!(v.call != Call::FailedBefore && v.failed_before.is_empty(), "{file}: {v:?}");
+        assert!(!v.boxed || v.call == Call::NoCall, "{file}: {v:?}");
+        git(&b.project, &["checkout", "-q", "."]);
+    }
+    // What passes there with the same file, and fails now, is broken. With 0, a copy gives the right answer too.
+    let app = app.replace('3', "0");
+    put(&b, "app.py", &app);
+    put(&b, "data.txt", "0\n");
+    commit(&b, "zero");
+    put(&b, "app.py", &app.replace('1', "2"));
+    let v = judge(&b, check);
+    assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["test_a.py::more".to_string()][..]), "{v:?}");
+    assert!(v.failed_before.is_empty(), "{v:?}");
+}
+
+/// Another clock was wrong when the commit was made. Then every file looks older than it, also one that git does
+/// not know and that was changed since.
+#[test]
+fn a_commit_from_the_future_shows_nothing_about_the_age_of_a_file() {
+    needs!("python3");
+    let run = "good = open('plus').read() == '1'\n\
+               print('3 passed in 0.1s' if good else 'FAILED test_a.py::plus - broken\\n1 failed, 2 passed in 0.1s')\n\
+               raise SystemExit(not good)\n";
+    let b = bed(&[("run.py", run), ("readme", "")]);
+    commit_at(&b, "from tomorrow", 24 * 3600);
+    put(&b, "plus", "2");
+    put(&b, "readme", "more");
+    let v = judge(&b, "python3 -B run.py");
+    assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+}
+
+/// `version` breaks because of the ignored file, so it fails in both copies. Only `adds` is known to be new.
+#[test]
+fn what_an_ignored_file_can_have_broken_is_not_called_old_next_to_a_break() {
+    needs!("python3");
+    needs!("npm");
+    for check in SHOP_CHECKS {
+        let b = with_version(check);
+        let run = b.read("run.py");
+        let run = run.replace("bad = ", "import shop._version as v\nbad = ['version'] * (v.plus != 1) + ");
+        put(&b, "run.py", &run);
+        let code = "from ._version import plus\ndef add(a, b): return a + b\n";
+        put(&b, "src/shop/__init__.py", code);
+        commit(&b, "one more test");
+        put(&b, "src/shop/_version.py", "plus = 2\n");
+        put(&b, "src/shop/__init__.py", &code.replace("a + b", "a - b"));
+        let v = judge(&b, check);
+        assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["test_shop.py::adds".to_string()][..]), "{v:?}");
+        assert!(v.failed_before.is_empty() && !v.reason.contains("there too"), "{v:?}");
+        let note = "We cannot tell since when these fail: test_shop.py::version. They may need `src/shop/_version.py`, which git ignores";
+        assert!(v.notes.iter().any(|n| n.contains(note)), "{v:?}");
+    }
+}
+
+#[test]
+fn a_file_that_may_hold_a_secret_stays_out_of_the_copies_and_is_named() {
+    needs!("python3");
+    let key = format!("plus = 1\nk = 'sk-{}'\n", "a1B2".repeat(8));
+    for (name, text) in [
+        ("_secrets", "plus = 1\n"),
+        ("mySecrets", "plus = 1\n"),
+        ("dbPassword", "plus = 1\n"),
+        ("_version", key.as_str()),
+        ("_version", "plus = 1\nc = {\"PASSWORD\": \"hunter2\"}\n"),
+        ("_version", "plus = 1\ndb = 'postgres://user:pass@host/db'\n"),
+        ("_version", "plus = 1\nsmtp_pass = \"x1\"\n"),
+    ] {
+        let b = with_version(SHOP_CHECKS[0]);
+        put(&b, ".gitignore", &format!("{name}.py\n"));
+        let code = b.read("src/shop/__init__.py").replace("_version", name);
+        put(&b, "src/shop/__init__.py", &code);
+        fs::remove_file(b.project.join("src/shop/_version.py")).unwrap();
+        commit(&b, "other name");
+        put(&b, &format!("src/shop/{name}.py"), text);
+        put(&b, "src/shop/__init__.py", &code.replace("a + b", "a - b"));
+        let v = judge(&b, SHOP_CHECKS[0]);
+        assert_eq!(v.call, Call::NoCall, "{v:?}");
+        let lacks = format!("The copy lacks `src/shop/{name}.py`, which git ignores");
+        assert!(v.reason.contains("behave differently") && v.reason.contains(&lacks), "{}", v.reason);
+    }
+}
+
 #[test]
 fn no_path_of_a_copy_is_shown() {
     let run = "cat table\n[ -s table ] || echo \"ERROR: Coverage for lines (50%) does not meet threshold (90%) for $PWD/src/a.js\"\n\
@@ -1633,6 +2294,22 @@ fn planned(before: &str, after: &str, code: &str, names: bool) -> Bed {
 
 fn runs(b: &Bed, which: &str) -> usize {
     fs::read_to_string(b.dir.join("plan").join(format!("runs-{which}"))).unwrap().len()
+}
+
+/// A test that wants a clean git tree fails after any edit, but it can also guard a folder. So it stays
+/// `NO GOOD`, with a word about what it looks at.
+#[test]
+fn a_test_that_looks_at_open_files_stays_no_good_with_a_note() {
+    let run = "if [ -z \"$(git status --porcelain)\" ]; then echo '3 passed in 0.1s'; exit 0; fi\n\
+               echo 'FAILED test_a.py::clean'\necho '1 failed, 2 passed in 0.1s'\nexit 1\n";
+    for (test, noted) in [("run(['git', 'status', '--porcelain'])\n", true), ("run('git log')\n", false)] {
+        let b = bed(&[("run.sh", run), ("test_a.py", test), ("migrations/1.sql", "one\n")]);
+        put(&b, "migrations/1.sql", "two\n");
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &["test_a.py::clean".to_string()][..]), "{v:?}");
+        let note = "The tests in `test_a.py` ask git, so they may look at uncommitted changes.";
+        assert_eq!(v.notes.iter().any(|n| n == note), noted, "{v:?}");
+    }
 }
 
 /// Twice in the project, twice in a copy, and it passed at the commit: that can all be chance.
@@ -1787,4 +2464,302 @@ fn an_old_failure_beside_a_flaky_test_is_no_call() {
     put(&b, "code", "new bad\n");
     let v = judge(&b, "sh run.sh");
     assert_eq!(v.call, Call::NoCall, "{v:?}");
+}
+
+/// Leads Cargo to a list of packages at a name that nobody can have.
+const FAR: &str = "[registries.far]\nindex = \"sparse+http://made-up.invalid/\"\n";
+
+fn needs_far(package: &str) -> String {
+    format!(
+        "{}[dependencies]\n{package} = {{ version = \"1\", registry = \"far\" }}\n[workspace]\n",
+        crate_of("app")
+    )
+}
+
+fn rust_app() -> Bed {
+    bed(&[
+        ("Cargo.toml", &format!("{}[workspace]\n", crate_of("app"))),
+        (".cargo/config.toml", FAR),
+        (".gitignore", "target\n"),
+        ("src/lib.rs", &rust_test("adds", true)),
+    ])
+}
+
+fn checks(b: &Bed) -> usize {
+    let events = b.ui.events.lock().unwrap();
+    events.iter().filter(|e| matches!(e, Event::ToolStart { name, .. } if name == "check")).count()
+}
+
+#[test]
+fn packages_that_nobody_can_download_here_are_no_break() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let b = rust_app();
+    put(&b, "Cargo.toml", &needs_far("made-up"));
+    let v = judge(&b, "cargo test -q");
+    assert_eq!((v.call, v.passed_before), (Call::NoCall, None), "{v:?}");
+    for part in
+        ["No tests ran. Cargo could not get packages such as `made-up`", "no internet", "`cargo fetch`"]
+    {
+        assert!(v.reason.contains(part), "{v:?}");
+    }
+    // The name may be wrong, so the user hears of that.
+    assert!(v.reason.contains("Cargo.toml changed since your last commit"), "{v:?}");
+    assert!(v.reason.contains("a wrong name or version"), "{v:?}");
+    assert_eq!(checks(&b), 1, "another run would say the same");
+    // Nothing that names packages changed, so nothing is said about it.
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "needs it", -5);
+    put(&b, "src/lib.rs", &rust_test("adds", false));
+    let v = judge(&b, "cargo test -q");
+    assert!(v.call == Call::NoCall && !v.reason.contains("changed since"), "{v:?}");
+}
+
+#[test]
+fn a_break_stays_one_whatever_it_prints_about_packages() {
+    let words = "error: failed to get `x` as a dependency of package `y v1.0.0 (/y)`\n\nCaused by:\n  [6] Could not resolve hostname (Could not resolve host: index.crates.io)";
+    let b = rust_app();
+    let broken = [
+        // A test says it, the compiler has something else to say, or a path is wrong.
+        format!(
+            "#[test]\nfn adds() {{\n    eprintln!(\"{{}}\", {words:?});\n    std::process::exit(101);\n}}\n"
+        ),
+        format!("#[test]\nfn adds() {{\n    panic!(\"{{}}\", {words:?});\n}}\n"),
+        "#[test]\nfn adds() {\n    let one: u8 = \"one\";\n}\n".into(),
+    ];
+    for code in broken {
+        put(&b, "src/lib.rs", &code);
+        let v = judge(&b, "cargo test -q");
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+    }
+    put(&b, "src/lib.rs", &rust_test("adds", true));
+    let path = format!("{}[dependencies]\ngone = {{ path = \"gone\" }}\n[workspace]\n", crate_of("app"));
+    put(&b, "Cargo.toml", &path);
+    assert_eq!(judge(&b, "cargo test -q").call, Call::NoGood);
+    // A script of the project that prints the words and fails.
+    let b = bed(&[("run.sh", "echo fine\n")]);
+    put(&b, "run.sh", &format!("cat <<'END'\n{words}\nEND\nexit 1\n"));
+    assert_eq!(judge(&b, "sh run.sh").call, Call::NoGood);
+}
+
+#[test]
+fn a_commit_whose_packages_are_missing_shows_nothing_about_a_failure() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let b = rust_app();
+    put(&b, "Cargo.toml", &needs_far("made-up"));
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "needs it", -5);
+    put(&b, "Cargo.toml", &format!("{}[workspace]\n", crate_of("app")));
+    put(&b, "src/lib.rs", &rust_test("adds", false));
+    let v = judge(&b, "cargo test -q");
+    assert_eq!((v.call, &*v.failed), (Call::NoCall, &["adds".to_string()][..]), "{v:?}");
+    assert!(v.reason.contains("1 test fails") && !v.reason.contains("No tests ran"), "{v:?}");
+}
+
+/// What Yarn 1.22.22, Bun 1.4.2, pnpm 10 and Go say without internet. `unfetched.rs` says where it is from.
+const FAR_TOOLS: [(&str, &str, &str, &str); 4] = [
+    (
+        "Yarn could not get packages,",
+        "`yarn install`",
+        "package.json",
+        "[1/4] Resolving packages...\ninfo There appears to be trouble with your network connection. Retrying...\nerror Error: getaddrinfo ENOTFOUND registry.yarnpkg.com\n    at GetAddrInfoReqWrap.onlookupall [as oncomplete] (node:dns:122:26)\ninfo Visit https://yarnpkg.com/en/docs/cli/install for documentation about this command.\n",
+    ),
+    (
+        "Bun could not get packages such as `left-pad`",
+        "`bun install`",
+        "package.json",
+        "Resolving dependencies\nerror: DNSResolveFailed downloading package manifest left-pad\nerror: left-pad@1.3.0 failed to resolve\nerror: script \"test\" exited with code 1\n",
+    ),
+    (
+        "pnpm could not get packages such as `left-pad`",
+        "`pnpm install`",
+        "package.json",
+        " ERR_PNPM_META_FETCH_FAIL  GET https://registry.npmjs.org/left-pad: request to https://registry.npmjs.org/left-pad failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org\n\nThis error happened while installing a direct dependency of /w\n",
+    ),
+    (
+        "Go could not get packages such as `example.com/far`",
+        "`go mod download`",
+        "go.mod",
+        "# example.com/app\napp.go:3:8: example.com/far@v1.0.0: Get \"https://proxy.golang.org/example.com/far/@v/v1.0.0.mod\": dial tcp: lookup proxy.golang.org: no such host\nFAIL\texample.com/app [setup failed]\nFAIL\n",
+    ),
+];
+
+#[test]
+fn yarn_bun_pnpm_and_go_without_packages_are_no_break_but_their_failures_are() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    for (why, advice, list, words) in FAR_TOOLS {
+        let b = bed(&[("run.sh", "echo '3 passed in 0.1s'\n"), (list, "{}\n")]);
+        put(&b, "words", words);
+        put(&b, list, "{ }\n");
+        put(&b, "run.sh", "cat words\nexit 1\n");
+        let v = judge(&b, "sh run.sh");
+        assert_eq!((v.call, v.passed_before), (Call::NoCall, None), "{v:?}");
+        for part in ["No tests ran.", why, "no internet", advice, &format!("{list} changed since")] {
+            assert!(v.reason.contains(part), "{part}: {v:?}");
+        }
+        // A test that failed, before or after the same words.
+        for run in ["echo '1 failed in 0.1s'\ncat words\nexit 1\n", "cat words\necho 'boom'\nexit 1\n"] {
+            put(&b, "run.sh", run);
+            let v = judge(&b, "sh run.sh");
+            assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{v:?}");
+        }
+    }
+}
+
+#[test]
+fn nobody_tries_again_where_there_is_no_internet() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let b = bed(&[("run.sh", "[ \"$CARGO_NET_RETRY$npm_config_fetch_retries$UV_HTTP_RETRIES\" = 000 ]\n")]);
+    assert_eq!(judge(&b, "sh run.sh").call, Call::Touchdown);
+}
+
+const TWO_PARTS: &str = "sh first.sh && cargo test -q";
+
+fn two_parts(first: &str) -> Bed {
+    let b = rust_app();
+    put(&b, "first.sh", "echo '3 passed in 0.1s'\n");
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "two parts", -5);
+    put(&b, "first.sh", first);
+    put(&b, "Cargo.toml", &needs_far("made-up"));
+    b
+}
+
+#[test]
+fn a_later_part_whose_packages_are_missing_is_no_break() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    let b = two_parts("echo '3 passed in 0.1s'\n");
+    for check in [TWO_PARTS, "sh first.sh && cargo test -q && sh first.sh"] {
+        let v = judge(&b, check);
+        assert_eq!((v.call, v.passed_before), (Call::NoCall, None), "{v:?}");
+        assert!(v.reason.contains("could not get packages such as `made-up`"), "{v:?}");
+        assert!(!v.reason.contains("No tests ran") && v.reason.contains("rest of the check"), "{v:?}");
+        assert!(v.reason.contains("Cargo.toml changed since"), "{v:?}");
+    }
+    // The steps of a script of npm are looked at one by one.
+    let b = rust_app();
+    let script = "{\"scripts\": {\"test\": \"sh first.sh && cargo test -q\"}}";
+    put(&b, "package.json", script);
+    put(&b, "first.sh", "echo '3 passed in 0.1s'\n");
+    git(&b.project, &["add", "-A"]);
+    commit_at(&b, "two parts", -5);
+    put(&b, "Cargo.toml", &needs_far("made-up"));
+    let v = judge(&b, "npm test");
+    assert_eq!(v.call, Call::NoCall, "{v:?}");
+}
+
+#[test]
+fn missing_packages_never_hide_a_break_in_the_part_before() {
+    if !touchdown_core::sandbox::available() {
+        return;
+    }
+    for (first, check) in [
+        // It fails, also with words that look like those of the next part.
+        ("echo '3 passed in 0.1s'; exit 1\n", TWO_PARTS),
+        ("echo '1 failed, 2 passed in 0.1s'; exit 1\n", TWO_PARTS),
+        // It breaks and says nothing, and then Cargo has the last word within the same part.
+        ("echo '3 passed in 0.1s'\nfalse\ncargo test -q\n", TWO_PARTS),
+        // It says that something failed, and ends well or is not asked how it ended.
+        ("echo '1 failed, 2 passed in 0.1s'\n", TWO_PARTS),
+        ("echo '1 failed, 2 passed in 0.1s'; exit 1\n", "sh first.sh; cargo test -q"),
+        ("echo '3 passed in 0.1s'; exit 1\n", "sh first.sh; cargo test -q"),
+    ] {
+        let v = judge(&two_parts(first), check);
+        assert_eq!((v.call, v.passed_before), (Call::NoGood, Some(true)), "{first} {check} {v:?}");
+    }
+}
+
+const SHOP: &str = "const { describe, it } = require('node:test');
+const assert = require('node:assert');
+const bad = require('fs').readFileSync('bad', 'utf8').split('\\n');
+const test = (group, title) =>
+  describe(group, () => { it(title, () => assert.ok(!bad.includes(group + ' ' + title))); });
+";
+
+/// `node --test`, once for each format. `bad` names the tests that fail, first at the commit and then now.
+fn node_says(tests: &str, before: &str, now: &str) -> Vec<Verdict> {
+    let run = |check: &str| {
+        let b = bed(&[("test/a.test.js", &format!("{SHOP}{tests}")), ("bad", before), ("readme", "")]);
+        put(&b, "bad", now);
+        put(&b, "readme", "more");
+        judge(&b, check)
+    };
+    ["node --test --test-reporter=tap", "node --test --test-reporter=spec"].map(run).into()
+}
+
+#[test]
+fn a_test_in_another_group_of_node_is_another_test() {
+    needs!("node");
+    let two = "test('cart', 'adds');\ntest('order', 'adds');\n";
+    let (cart, order) =
+        ("test/a.test.js › cart › adds".to_string(), "test/a.test.js › order › adds".to_string());
+    for v in node_says(two, "cart adds\n", "order adds\n") {
+        assert_eq!((v.call, &v.failed[..]), (Call::NoGood, &[order.clone()][..]), "{v:?}");
+    }
+    for v in node_says(two, "cart adds\n", "cart adds\norder adds\n") {
+        assert_eq!(
+            (v.call, v.failed, v.failed_before),
+            (Call::NoGood, vec![order.clone()], vec![cart.clone()])
+        );
+    }
+    for v in node_says(two, "cart adds\n", "cart adds\n") {
+        assert_eq!((v.call, v.failed_before), (Call::FailedBefore, vec![cart.clone()]));
+    }
+}
+
+#[test]
+fn two_tests_of_node_with_one_name_and_one_group_are_never_mixed_up() {
+    needs!("node");
+    // Only their place tells them apart.
+    let two = "test('fine', 'passes');\nfor (const w of ['one', 'two']) describe('cart', () => { it('adds', () => assert.ok(!bad.includes(w))); });\n";
+    for v in node_says(two, "one\n", "two\n") {
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{v:?}");
+        assert!(v.reason.contains("more than one test is called"), "{}", v.reason);
+    }
+    for same in ["two\n", "one\ntwo\n"] {
+        for v in node_says(two, same, same) {
+            assert_eq!(v.call, Call::FailedBefore, "{v:?}");
+        }
+    }
+}
+
+#[test]
+fn an_old_failure_has_to_be_the_same_test() {
+    // With each tool, two tests changed places: another package, another file, another one of that name.
+    let go = |t: &str, u: &str| {
+        format!(
+            "--- FAIL: {t} (0.00s)\nFAIL\nFAIL\ta/one\t0.1s\n--- FAIL: {u} (0.00s)\nFAIL\nFAIL\ta/two\t0.1s\n"
+        )
+    };
+    let mocha = |a: &str, b: &str| {
+        format!(
+            "  cart\n    {a} adds\n\n  cart\n    {b} adds\n\n\n  1 passing (2ms)\n  1 failing\n\n  1) cart\n       adds:\n     Error: no\n"
+        )
+    };
+    let rspec = |a: &str, b: &str| {
+        format!(
+            "3 examples, 2 failures\n\nFailed examples:\n\nrspec ./spec/a_spec.rb:3 # Shop {a}\nrspec ./spec/b_spec.rb:3 # Shop {b}\n"
+        )
+    };
+    for (old, now) in [
+        (go("TestX", "TestY"), go("TestY", "TestX")),
+        (mocha("1)", "✔"), mocha("✔", "1)")),
+        (rspec("adds", "sends"), rspec("sends", "adds")),
+    ] {
+        let b = bed(&[("check.sh", "cat said; exit 1\n"), ("said", &old), ("readme", "")]);
+        put(&b, "readme", "more");
+        assert_eq!(judge(&b, "sh check.sh").call, Call::FailedBefore, "{old}");
+        put(&b, "said", &now);
+        let v = judge(&b, "sh check.sh");
+        assert_eq!((v.call, v.failed_before.len()), (Call::NoCall, 0), "{now}{v:?}");
+    }
 }

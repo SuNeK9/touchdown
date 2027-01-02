@@ -30,7 +30,7 @@ impl Permissions {
             v.push("change this project's files");
         }
         if self.network {
-            v.push("use the internet");
+            v.push("use the internet, also with what the agent gives it");
         }
         if v.is_empty() {
             v.push("nothing beyond its own folder");
@@ -144,8 +144,15 @@ impl Plugin {
             false if around(&self.folder) || around(&crate::config::user_home()) => vec![],
             false => vec![root.to_path_buf()],
         };
-        let limits =
-            Limits { write, protect, hide, read_only_these: Some(read), open: vec![], network: p.network };
+        let limits = Limits {
+            write,
+            protect,
+            hide,
+            read_only_these: Some(read),
+            open: vec![],
+            network: p.network,
+            sign: false,
+        };
         let argv: Vec<String> = self
             .command
             .iter()

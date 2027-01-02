@@ -161,10 +161,15 @@ impl Looker<'_> {
         }
         let before = self.run(look, place, "without", now, Some(old))?;
         if new.ok {
-            return Ok(Seen::Good(match before.ok {
-                false => "new tests pass, and failed on the code as it was".into(),
-                true => "new tests pass, but they also pass on the code as it was".into(),
-            }));
+            let failed = !before.failed.is_empty() || crate::referee::says_fail(&before.text);
+            let words = match before.ok {
+                true => "new tests pass, but they also pass on the code as it was",
+                false if before.unknown() => "new tests pass, but could not run on the code as it was",
+                false if failed => "new tests pass, and failed on the code as it was",
+                // Something stopped them, or their tool does not say what went wrong.
+                false => "new tests pass. On the code as it was the run failed, but it names no test",
+            };
+            return Ok(Seen::Good(words.into()));
         }
         // Only a test that rests on something may send the work back.
         let readable = before.ok || !before.failed.is_empty();

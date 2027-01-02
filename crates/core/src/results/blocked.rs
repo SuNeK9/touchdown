@@ -49,6 +49,10 @@ impl Part<'_> {
         match self.tool {
             // `a.py::Class::test` has the heading `Class.test`.
             Tool::Pytest => failed.split_once("::").is_some_and(|(_, n)| n.replace("::", ".") == self.name),
+            // Here the name also has the file and the groups. If two tests have the same title, both have to say it.
+            Tool::Tap | Tool::Node => {
+                failed.strip_suffix(self.name.as_str()).is_some_and(|r| r.is_empty() || r.ends_with(" › "))
+            }
             _ => failed == self.name,
         }
     }
@@ -107,7 +111,7 @@ fn parts(text: &str) -> (Vec<Part<'_>>, Vec<&str>) {
         } else if let Some(c) = vitest {
             start(Tool::Vitest, &c[1].split_whitespace().collect::<Vec<_>>().join(" "))
         } else if let Some(c) = re!(r"^\s*not ok \d+ - (.+?)(?: # .*)?$").captures(l) {
-            start(Tool::Tap, &c[1])
+            start(Tool::Tap, &c[1].replace("\\#", "#"))
         } else if let Some(c) = re!(r"^✖ (.+?) \(\d[\d.]*ms\)$").captures(l).filter(|_| list) {
             start(Tool::Node, &c[1])
         } else {

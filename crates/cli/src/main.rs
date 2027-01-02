@@ -1,5 +1,19 @@
 //! The `touchdown` command.
 
+/// As in the standard library, but whoever reads may stop early, as in `touchdown doctor | head -4`. The work
+/// then goes on to its end without a word, so that temporary folders go away and the exit code stays right.
+macro_rules! print {
+    ($($t:tt)*) => { $crate::put(format_args!($($t)*)) };
+}
+macro_rules! println {
+    () => { $crate::put(format_args!("\n")) };
+    ($($t:tt)*) => { $crate::put(format_args!("{}\n", format_args!($($t)*))) };
+}
+/// Nothing depends on what goes to stderr, so it does not matter when nobody reads it.
+macro_rules! eprintln {
+    ($($t:tt)*) => { drop(std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", format_args!($($t)*)))) };
+}
+
 mod acp;
 mod args;
 mod json;
@@ -12,11 +26,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use touchdown_brain::Brain;
+use touchdown_core::agent::{check_of, own_checks};
 use touchdown_core::bench::{self, Runner};
 use touchdown_core::connect::no_model;
 use touchdown_core::referee::season;
 use touchdown_core::session::Session;
-use touchdown_core::trust::{Trust, fingerprint_text, open_check, project_extras};
+use touchdown_core::trust::{Trust, fingerprint_text, open_check, open_own_check, project_extras};
 use touchdown_core::{
     Agent, Config, Home, Mode, Options, Outcome, Question, Router, Ui, config, fetch, parallel, plugins,
     sandbox, skills,
@@ -25,7 +40,7 @@ use touchdown_models::catalog::dollars;
 use touchdown_models::media::{MediaRequest, estimate, frame};
 use touchdown_models::{Cancel, Kind};
 use touchdown_tui::picture::{Live, Picture};
-use touchdown_tui::plain::Plain;
+use touchdown_tui::plain::{Plain, can_ask, stop_unread};
 use touchdown_tui::style::{accent, bold, clean, dim, green, red};
 
 const HELP: &str = "\
@@ -175,6 +190,14 @@ const COMMANDS: &[&str] = &[
 
 type Res = Result<ExitCode, String>;
 
+fn put(text: std::fmt::Arguments) {
+    if let Err(e) = std::io::stdout().write_fmt(text)
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        panic!("could not write to the terminal or file: {e}");
+    }
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     match start(raw) {
@@ -211,13 +234,18 @@ fn start(raw: Vec<String>) -> Res {
         return ok();
     }
     let home = Home::default_path();
-    let mut config = Config::load(&home)?;
+    // With settings that cannot be read, nothing works by itself: the mode and the rules in there may be
+    // stricter than the usual ones. Only what helps to find the mistake goes on.
+    let (mut config, mistake) = match Config::load(&home) {
+        Err(e) if a.words.first().is_some_and(|w| w == "doctor") => (Config::default(), Some(e)),
+        c => (c?, None),
+    };
     if let Some(m) = a.get("model") {
         config.model = m.into();
     }
     if let Some(l) = a.get("limit") {
-        config.spend_limit_usd =
-            l.trim_start_matches('$').parse().map_err(|_| "--limit needs a number of dollars")?;
+        config.spend_limit_usd = config::amount(l.trim_start_matches('$'))
+            .ok_or_else(|| format!("--limit needs a number of dollars, 0 or more, such as 5, not `{l}`."))?;
     }
     if let Some(m) = a.get("mode") {
         config.mode = match m {
@@ -276,11 +304,11 @@ fn start(raw: Vec<String>) -> Res {
                 ));
             }
             let (title, files) = c.undo()?;
-            println!("Undid \"{}\": {}", clean(&title), clean(&files.join(", ")));
+            println!("Undid \"{}\": {}", clean(&title), clean(&touchdown_core::text::some(&files)));
             println!("{}", dim("Files that git ignores are not covered."));
             ok()
         }
-        "parallel" => run_parallel(router, &dir, &a.words),
+        "parallel" => run_parallel(router, &a.words, o),
         "login" | "connect" => setup::login(&home, &a),
         "logout" | "disconnect" => {
             setup::logout(&home, a.words.first().map_or("tensorfactory", String::as_str))
@@ -307,6 +335,9 @@ fn start(raw: Vec<String>) -> Res {
             ok()
         }
         "skills" => {
+            if let Some(word) = a.words.first().filter(|word| word.as_str() != "list") {
+                return Err(format!("`{word}` is not a command for skills: list, add or remove."));
+            }
             let root = config::project_root(&dir).ok();
             let mine = skills::own(&home, root.as_deref());
             println!("{}", bold("Yours"));
@@ -363,11 +394,12 @@ fn start(raw: Vec<String>) -> Res {
             let root = config::project_root(&dir)?;
             let trust = Trust(&home);
             // Without a sandbox, running the project's tests needs a yes as well.
-            let check = match a.get("check") {
-                Some(c) => Some(c.to_string()),
+            let (check, own) = match a.get("check") {
+                Some(c) => (Some(c.to_string()), vec![]),
                 None => {
                     let b = Brain::open(&root, &home.0).map_err(|e| e.to_string())?;
-                    touchdown_core::agent::check_of(&b, &root)
+                    let own = if sandbox::available() { vec![] } else { own_checks(&b, &root) };
+                    (check_of(&b, &root), own)
                 }
             };
             let check =
@@ -378,12 +410,13 @@ fn start(raw: Vec<String>) -> Res {
                 wants.push((x.name, x.print));
                 list = x.summary;
             }
-            if let Some(c) = check {
-                wants.push((open_check(&root), fingerprint_text(&c)));
+            let check = check.map(|c| (open_check(&root), c)).into_iter();
+            for (name, c) in check.chain(own.into_iter().map(|c| (open_own_check(&root, &c), c))) {
+                wants.push((name, fingerprint_text(&c)));
                 list.push(format!("run the check `{c}` without a sandbox, so nothing contains it"));
             }
             if command == "untrust" {
-                trust.set(&open_check(&root), None)?;
+                trust.forget_checks(&root)?;
                 for (name, _) in &wants {
                     trust.set(name, None)?;
                 }
@@ -405,21 +438,31 @@ fn start(raw: Vec<String>) -> Res {
             ok()
         }
         "brain" => {
+            let forget = match a.words.first().map(String::as_str) {
+                None => false,
+                Some("forget") => true,
+                Some(word) => return Err(format!("`{word}` is not a command for brain: forget.")),
+            };
             let root = config::project_root(&dir)?;
             let mut b = Brain::open(&root, &home.0).map_err(|e| e.to_string())?;
-            if a.words.first().is_some_and(|w| w == "forget") {
-                if setup::yes("Delete the notes, map and saved conversations for this project?", false) {
-                    let folder = b.dir().to_path_buf();
-                    Brain::forget(&root, &home.0);
-                    if folder.exists() {
-                        std::fs::remove_dir_all(&folder).map_err(|e| e.to_string())?;
-                    }
-                    println!("Forgotten.");
+            if forget {
+                if !setup::yes("Delete the notes, map and saved conversations for this project?", false) {
+                    return Err(match std::io::stdin().is_terminal() {
+                        true => "Nothing was deleted.".into(),
+                        false => "Nothing was deleted. It needs your yes in a terminal.".into(),
+                    });
                 }
+                let folder = b.dir().to_path_buf();
+                Brain::forget(&root, &home.0);
+                if folder.exists() {
+                    std::fs::remove_dir_all(&folder).map_err(|e| e.to_string())?;
+                }
+                println!("Forgotten.");
                 return ok();
             }
             let r = b.refresh().map_err(|e| e.to_string())?;
-            println!("{} {}\n", b.dir().display(), dim(&format!("{} files", r.files)));
+            let files = if r.files == 1 { "file" } else { "files" };
+            println!("{} {}\n", b.dir().display(), dim(&format!("{} {files}", r.files)));
             println!("{}", clean(&b.brief(7000)));
             ok()
         }
@@ -427,17 +470,32 @@ fn start(raw: Vec<String>) -> Res {
             let root = config::project_root(&dir)?;
             let b = Brain::open(&root, &home.0).map_err(|e| e.to_string())?;
             let path = b.dir().join("check");
+            let off = || {
+                format!(
+                    "You turned the check off for this project. Turn it on: {} check \"npm test\"",
+                    touchdown_core::shell::own_command()
+                )
+            };
             if a.words.is_empty() {
-                println!(
-                    "{}",
-                    touchdown_core::agent::check_of(&b, &root).unwrap_or_else(|| format!(
-                        "No check command found. Set one: {} check \"npm test\"",
-                        touchdown_core::shell::own_command()
-                    ))
-                );
+                let line = check_of(&b, &root).unwrap_or_else(|| {
+                    if std::fs::read_to_string(&path).is_ok_and(|c| c.trim().is_empty()) {
+                        off()
+                    } else {
+                        format!(
+                            "No check command found. Set one: {} check \"npm test\"",
+                            touchdown_core::shell::own_command()
+                        )
+                    }
+                });
+                println!("{line}");
             } else {
-                std::fs::write(&path, a.words.join(" ")).map_err(|e| e.to_string())?;
-                println!("When it thinks it is done, Touchdown will run: {}", a.words.join(" "));
+                let cmd = a.words.join(" ");
+                std::fs::write(&path, &cmd).map_err(|e| e.to_string())?;
+                if cmd.trim().is_empty() {
+                    println!("{}", off());
+                } else {
+                    println!("When it thinks it is done, Touchdown will run: {cmd}");
+                }
             }
             ok()
         }
@@ -447,7 +505,7 @@ fn start(raw: Vec<String>) -> Res {
             if all.is_empty() {
                 println!("Nothing yet. After your next request, this shows where its time and money went.");
             } else {
-                print!("{}", touchdown_core::log::table(&all));
+                print!("{}", clean(&touchdown_core::log::table(&all)));
                 println!("{}", dim("Kept only on this computer, in .brain/turns.jsonl."));
             }
             ok()
@@ -457,7 +515,7 @@ fn start(raw: Vec<String>) -> Res {
             print!("{}", toml::to_string_pretty(&config).map_err(|e| e.to_string())?);
             ok()
         }
-        "doctor" => setup::doctor(&router, &dir),
+        "doctor" => setup::doctor(&router, &dir, mistake),
         "bench" if a.words.first().is_some_and(|w| w == "reviewer") => {
             let file = a.words.get(1).map_or("bench/reviewer.json", String::as_str);
             let runs = a.get("runs").and_then(|r| r.parse().ok()).unwrap_or(1);
@@ -621,10 +679,12 @@ fn work(router: Arc<Router>, mut o: Options, a: &Args, since: std::time::Instant
         let brain = Brain::open(&root, &router.home().0).map_err(|e| e.to_string())?;
         o.resume = Some(conversation(&brain, which)?);
     }
-    let lines = Arc::new(json::Json::default());
-    let ui: Arc<dyn Ui> = if as_json { lines.clone() } else { Arc::new(Plain::new(a.has("quiet"))) };
     let cancel = Cancel::default();
     stop_when_asked(&cancel);
+    stop_unread(&cancel);
+    let lines = Arc::new(json::Json::new(cancel.clone()));
+    let ui: Arc<dyn Ui> =
+        if as_json { lines.clone() } else { Arc::new(Plain::new(a.has("quiet"), cancel.clone())) };
     let mut agent = Agent::new(router, ui, cancel, o)?;
     if as_json {
         json::start(&agent.status(), agent.root());
@@ -685,21 +745,29 @@ impl Ui for Named {
         }
     }
     fn ask(&self, q: &touchdown_core::Question) -> touchdown_core::Answer {
-        self.1.ask(q)
+        // Each agent asks for itself, so the question says which one it is.
+        self.1.ask(&Question { title: format!("[{}] {}", self.0 + 1, q.title), ..q.clone() })
     }
 }
 
-fn run_parallel(router: Arc<Router>, dir: &Path, goals: &[String]) -> Res {
+fn run_parallel(router: Arc<Router>, goals: &[String], o: Options) -> Res {
     if goals.len() < 2 {
         return Err(
             "Give at least two tasks: touchdown parallel \"add tests for login\" \"fix the footer\"".into()
         );
     }
+    match o.mode {
+        Mode::Plan => return Err(parallel::PLAN_ONLY_READS.into()),
+        Mode::Ask if !can_ask() => {
+            return Err("Ask mode needs somebody at a terminal who approves each change, so nothing was started. To let the agents work alone, add `--mode auto`.".into());
+        }
+        _ => {}
+    }
     signed_in(&router)?;
     let cancel = Cancel::default();
     stop_when_asked(&cancel);
-    let ui = |i: usize| -> Arc<dyn Ui> { Arc::new(Named(i, Plain::default())) };
-    let r = parallel::run(router.clone(), &ui, &cancel, dir, goals)?;
+    let ui = |i: usize| -> Arc<dyn Ui> { Arc::new(Named(i, Plain::new(false, cancel.clone()))) };
+    let r = parallel::run(router.clone(), &ui, &cancel, &o.dir, goals, o.check, o.mode)?;
     println!();
     for (i, p) in r.pieces.iter().enumerate() {
         let (good, text) = touchdown_tui::describe(p);
@@ -722,10 +790,18 @@ fn run_parallel(router: Arc<Router>, dir: &Path, goals: &[String]) -> Res {
 }
 
 fn models(router: &Router, kind: Option<&str>) -> Res {
+    let only = kind
+        .map(|w| match Kind::parse(w) {
+            Kind::Other => Err(format!(
+                "There is no kind of model `{w}`. Choose language, image, video, speech, tts or music."
+            )),
+            k => Ok(k),
+        })
+        .transpose()?;
     let c = router.refresh().or_else(|_| router.catalog()).map_err(|e| e.message)?;
     let p = router.config.read().unwrap().presets.clone();
     let mut out = String::new();
-    for k in Kind::ALL.into_iter().filter(|k| kind.is_none_or(|w| Kind::parse(w) == *k)) {
+    for k in Kind::ALL.into_iter().filter(|k| only.is_none_or(|want| want == *k)) {
         out += &format!("{}\n", bold(k.title()));
         for m in c.of(k) {
             let tag = [(&p.fast, "fast"), (&p.balanced, "balanced"), (&p.best, "best")]
@@ -753,6 +829,13 @@ fn media(router: &Router, kind: Kind, a: &Args) -> Res {
     let prompt = a.words.join(" ");
     if prompt.is_empty() && a.get("input").is_none() {
         return Err("Say what to make, in quotes.".into());
+    }
+    let output = a.get("out").map(Path::new);
+    if let Some(dir) = output.and_then(Path::parent)
+        && !dir.as_os_str().is_empty()
+        && !dir.is_dir()
+    {
+        return Err(format!("There is no folder {}. Nothing was made.", dir.display()));
     }
     signed_in(router)?;
     let read = |f: &str| std::fs::read(f).map_err(|e| format!("{f}: {e}"));
@@ -798,7 +881,7 @@ fn media(router: &Router, kind: Kind, a: &Args) -> Res {
         eprint!("\r\x1b[K");
     }
     let made = made.map_err(|e| e.message)?;
-    let base = a.get("out").map(PathBuf::from).unwrap_or_else(|| {
+    let base = output.map(Path::to_path_buf).unwrap_or_else(|| {
         let words: String = r
             .prompt
             .chars()
@@ -808,8 +891,8 @@ fn media(router: &Router, kind: Kind, a: &Args) -> Res {
         let name = words.split('-').filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
         PathBuf::from(if name.is_empty() { "media".into() } else { name })
     });
-    let named = a.get("out").is_some();
-    let mut path = base.with_extension(made.extension);
+    let named = output.is_some();
+    let mut path = media_path(&base, made.extension);
     let mut n = 2;
     // Without -o, never replace something that is already there.
     while !named && path.exists() {
@@ -824,6 +907,27 @@ fn media(router: &Router, kind: Kind, a: &Args) -> Res {
     println!("{}", path.display());
     eprintln!("{}", dim(&format!("{} · {}", m.id, dollars(made.cost))));
     ok()
+}
+
+/// Media endings that `-o` can carry and have replaced by the actual file type.
+const MEDIA_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "wav", "gif", "mp4", "mp3", "flac", "ogg"];
+
+/// Adds `extension` to `base`, replacing an existing ending only when it is a media type.
+fn media_path(base: &Path, extension: &str) -> PathBuf {
+    let replace = base
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| MEDIA_EXTENSIONS.iter().any(|known| known.eq_ignore_ascii_case(e)));
+    if replace {
+        return base.with_extension(extension);
+    }
+    let Some(file_name) = base.file_name() else {
+        return base.with_extension(extension);
+    };
+    let mut name = file_name.to_os_string();
+    name.push(".");
+    name.push(extension);
+    base.with_file_name(name)
 }
 
 fn add_skills(home: &Home, words: &[String]) -> Res {

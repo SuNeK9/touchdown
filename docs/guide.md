@@ -68,7 +68,7 @@ After `Ctrl+Z` Touchdown stands still, and no model is asked. A command that alr
 | `touchdown ref` | run this project's tests and give a verdict, whoever wrote the code |
 | `touchdown image`, `video`, `speak`, `music`, `transcribe` | make media |
 | `touchdown skills`, `plugin`, `mcp` | extend it. Skills in `~/.agents/skills`, which other agents share, [work as your own](extending.md#skills) |
-| `touchdown stats` | time, cost and checks of your past requests here |
+| `touchdown stats` | time, cost and checks of your past requests here, and the cost by model if you used more than one |
 | `touchdown doctor` | check that everything is ready |
 
 `touchdown help` lists everything.
@@ -147,12 +147,17 @@ Each agent works in its own copy of the project and gets a tab at the top.
 | `←` `→` with an empty text box, or a click | switch tabs |
 | Type and press `Enter` | tell this agent something. In the Main tab, everybody hears it |
 | `Esc` | stop only this agent. In the Main tab, `Esc` stops them all |
+| `F5` or `/continue` | go on with this agent after a stop or an error, for example when you pressed `Esc` by accident |
 
-When all are done, the work is combined and your tests run on the result. Then it appears in your folder as normal changes that are not committed yet, and `/undo` takes them all back. If the combined work fails its tests, or no longer fits because you changed the same lines, your folder stays as it is and the work is kept on a branch.
+An agent that goes on keeps its conversation and its changes. It never does so by itself. You have time while other agents still work. When no other one works, Touchdown waits 10 seconds for you and shows how many are left. Then it combines what is ready and keeps the rest on a branch, and the agent cannot go on any more: tell the main agent what is still missing. If you leave Touchdown then, it names these branches. `touchdown run`, editors and `touchdown parallel` do not wait, because nobody can press a key there.
+
+When all are done, the work is combined and your tests run on the result. Then it appears in your folder as normal changes that are not committed yet, and `/undo` takes them all back. If the combined work fails its tests, or no longer fits because you changed the same lines, your folder stays as it is and the work is kept on a branch. Tests that failed before the agents started do not count against their work. If the project as it was could not be tested, nobody knows that, so the work goes on a branch and Touchdown says why.
 
 This needs a git project. Several agents help most with a job that has large, separate parts. For a small one, a single agent is often just as quick.
 
 From the command line, `touchdown parallel "add tests for login" "translate the settings page"` does the same and commits the result. There, commit your own changes first.
+
+Agents follow the mode, also while it changes. In *Ask* each of them asks you before it changes something, and so does the one that combines the work. If you switch to *Ask* while they work, you are also asked before the combined work goes into your project. In *Plan* no agents start. If you switch to *Plan* while they work, what they already did is kept on a branch. `touchdown parallel` takes the mode from `--mode` or from `config.toml`: with `plan`, and with `ask` when nobody is at the terminal, it says so and starts nothing.
 
 ## Apps and servers that stay open
 
@@ -172,7 +177,7 @@ Type to filter the list. A number matches from its first digit. For example, `52
 
 `/context` shows what fills the model's memory. When a conversation gets long, the older part is summed up and the newest messages stay word for word; `/compact` does this at once.
 
-`F5` or `/continue` goes on after a stop, an error or a provider's limit, without a new message. What was already done stays. If your terminal or keyboard uses `F5` for something else, choose *Go on* below the text with `↓` and `Enter`. You can switch with `/model` first. Touchdown never goes on by itself.
+`F5` or `/continue` goes on after a stop, an error or a provider's limit, without a new message. What was already done stays. If your terminal or keyboard uses `F5` for something else, choose *Go on* below the text with `↓` and `Enter`. You can switch with `/model` first. Touchdown never goes on by itself. In the tab of an agent, both [go on with that agent only](#agents).
 
 `/effort` sets how long the model thinks before it acts: `auto`, `low`, `medium` or `high`. With `auto`, the model does as it does by itself, and thinks longer once the check has failed or the work goes in circles.
 
@@ -193,7 +198,9 @@ With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notic
 {"type":"result","outcome":"passed","text":"…","error":null,"files":["src/app.py"],"session":"…","model":"…","steps":3,"seconds":9.0,"cost_usd":0.0015,"tokens":{"input":6800,"cached":0,"output":410}}
 ```
 
-`outcome` is `passed` (the check passed), `builds` (it builds, and there are no tests), `finished` (there was no check, or it ran out of time), `failing`, `stopped` or `error`. `cost_usd` is `null` when prices are unknown.
+`outcome` is `passed` (the check passed), `builds` (it builds, and there are no tests), `finished` (there was no check, it ran out of time, or a changed project could not be tested), `failing`, `stopped` or `error`. `cost_usd` is `null` when prices are unknown.
+
+If whoever reads the output goes away, as in `touchdown run "..." | head`, the work stops as with `Ctrl+C`, and `touchdown undo` takes back what was done. To let it work to its end, write the output to a file.
 
 ## Editors
 
@@ -205,7 +212,7 @@ With `--json`, every line has a `type`: `start`, `text`, `tool`, `agent`, `notic
 
 ## The check
 
-After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, Crystal, PHP, Deno, CMake with a configured `build` folder, Haskell, Gleam, Zig, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, Crystal, PHP and others without tests, nothing is checked until you set a command:
+After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, Crystal, Dart, Flutter, PHP, Deno, CMake with a configured `build` folder, Haskell, Gleam, Solidity with Foundry, Zig, Scala with sbt, Perl, Nim, OCaml, Lua with busted, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, Crystal, PHP and others without tests, nothing is checked until you set a command:
 
 ```sh
 touchdown check "npm test && npm run lint"
@@ -215,7 +222,25 @@ For one run: `--check "pytest tests/api"`, or `--check ""` for none. The check r
 
 In a Cargo workspace it tests every package. If `Cargo.toml` names `default-members`, it tests only those, as cargo does, and the ref says so. For all of them: `touchdown check "cargo test --workspace"`.
 
+A Nim package (a `.nimble` file at the top) is checked with `nimble test` when it has a `task test,` in its `.nimble` file, or a file such as `tests/tcart.nim` directly in `tests`.
+
 It runs when the agent thinks it is done, not after every edit. While it works, the agent runs only the tests it needs. If the agent changes tests that existed before, you are told which.
+
+**Several projects in one repository.** When the top folder is no project itself and holds at least two, such as `backend` and `frontend`, the check of the repository runs as always. In most of these repositories that is pytest from the top, or nothing. After it, each project that the agent changed runs its own check in its own folder. If that fails, the agent has to repair it, and all checks together share the attempts of one request. A project whose tests already failed before the change ends as failing too, as it does in a repository of its own.
+
+At the end you read which projects were tested, which were not, and which changed files belong to none. If a changed project has no check or its tests cannot start, the work ends as "finished", not as "passed". The same holds when the repository has no check from the top and any project was not tested.
+
+Its limits:
+
+- Touchdown has to recognise at least two projects, by files such as `package.json` or `pyproject.toml`. A folder with Python files and nothing else is not one, so in some repositories with only Python everything stays as it was.
+- A project that was not changed does not run, also when it uses one that was.
+- When pytest runs from the top and only the tests in the folder of a Python project fail, you read "Not sure" and the agent is not sent back, because some tests only work from the top.
+- If only a script or another command changed files that git ignores, Touchdown does not know which project they belong to.
+- After a failure, only edits and commands that clearly write files, such as `mv`, start the check again. A repair by a script does not.
+- It looks at 20,000 folders at most, and tells you when there are more. It needs git.
+- After `touchdown parallel` only the check of the repository runs.
+
+A check that you set replaces all of this. Without a sandbox you are asked once for each of these commands, and again when a command changes. `touchdown trust` shows them all and allows them at once.
 
 **The closest tests first.** When the whole check took longer than 20 seconds last time, Touchdown first runs the tests closest to the changes, with pytest, `go test` and in Cargo workspaces. If they fail, the model hears of it sooner. If they pass, or fail again in the same way, everything still runs, so the whole check always decides.
 
@@ -234,7 +259,7 @@ Every test has to name its reason: words from your request, or that the behaviou
 - If it fails again, the failure is real and goes to the model.
 - If it passes, the whole check runs once more. If that passes too, Touchdown names the test as flaky and the work counts as passed.
 
-With pytest, `cargo test` and `go test`, the first repeat runs only the tests that failed. With other test tools the whole check is repeated, but only if it takes less than 20 seconds. This needs a test tool whose failures Touchdown can read by name, which also includes unittest, Jest, Vitest, Mocha, AVA, Node's own, Maven, Gradle, minitest, XCTest, Swift Testing, xUnit, ExUnit, RSpec and PHPUnit.
+With pytest, `cargo test` and `go test`, the first repeat runs only the tests that failed. With other test tools the whole check is repeated, but only if it takes less than 20 seconds. This needs a test tool whose failures Touchdown can read by name, which also includes unittest, Jest, Vitest, Mocha, AVA, Node's own, Maven, Gradle, minitest, test-unit, XCTest, Swift Testing, xUnit, ExUnit, RSpec, PHPUnit, CTest, Perl's `prove`, Bun's own and Crystal's own.
 
 **Tests that failed before.** If your tests were run on the same files before the agent changed anything, the model is told which ones already failed, so that it leaves them alone.
 
@@ -258,7 +283,7 @@ It works with any coding agent, and needs no model, key or account. It runs the 
 | `TOUCHDOWN` | All tests pass. That means your tests pass, not that the work is right | 0 |
 | `NO GOOD` | Something broke since the earlier commit: tests fail that did not fail there. It names them if your test tool does. Without an earlier commit, every test that fails is `NO GOOD` | 2 |
 | `FAILED BEFORE TOO` | Every test that fails also failed at the earlier commit, so do not blame the changes since then | 3 |
-| `NO CALL` | The tests cannot tell. It says why: there are none, a program is missing, time ran out, they need the internet or a service, they are flaky, or tests failed at the earlier commit too and old and new failures cannot be told apart. It names the tests that fail | 4 |
+| `NO CALL` | The tests cannot tell. It says why: there are none, a program or a package is missing, time ran out, they need the internet or a service, they are flaky, or tests failed at the earlier commit too and old and new failures cannot be told apart. It names the tests that fail | 4 |
 
 Exit code 1 is an error, such as a wrong option, and 130 means that you stopped it.
 
@@ -266,7 +291,13 @@ Exit code 1 is an error, such as a wrong option, and 130 means that you stopped 
 
 **What it compares with.** While there are changes that are not committed, your last commit. A file that git does not know and that is older than that commit is no change. When everything is committed, as many agents do, the commit where your work left the main branch (`origin/HEAD`, `main` or `master`), or else the commit before the last one. When something was compared, the verdict names the commit. If an agent commits its work and other files are still open, name the commit before the work with `--since`.
 
-**When it does not compare.** First it runs the tests on a clean copy of your files as they are. If other tests fail there and a run takes less than 20 seconds, it tries both places again. What a copy lacks is missing every time. So it goes on only if each test that failed in one place then passes in that same place, which means that it is flaky, and if another test fails every time in both. Before a `NO GOOD` it then tests six more times instead of three. Otherwise the copy proves nothing, and the verdict is `NO CALL`. The same goes for projects with a git submodule that changed, git filters such as large file storage, or a partial checkout. It says that tests failed before only if nothing else can explain it, so not when the packages of the project changed or when git ignores files that the tests may need. That includes a report such as `coverage.xml` that the run writes itself, because a test could read it. `node_modules`, `.venv` and git submodules are copied along. A project that is installed in its own `.venv`, as `pip install -e .` does, leads to the copy there, and in the sandbox the tests in a copy cannot read your working files. There is one exception to know: `coverage/`, `.coverage` and `.nyc_output` are taken for leftovers. If your own tests read something from there, a test that the change broke can be called `FAILED BEFORE TOO`.
+**When it does not compare.** First it runs the tests on a clean copy of your files as they are. If other tests fail there and a run takes less than 20 seconds, it tries both places again. What a copy lacks is missing every time. So it goes on only if each test that failed in one place then passes in that same place, which means that it is flaky, and if another test fails every time in both. Before a `NO GOOD` it then tests six more times instead of three. Otherwise the copy proves nothing, and the verdict is `NO CALL`. The same goes for projects with a git submodule that changed, git filters such as large file storage, or a partial checkout. It says that tests failed before only if nothing else can explain it, so not when the packages of the project changed or when git ignores files that the tests may need. It names such a file. That includes a report such as `coverage.xml` that the run writes itself, because a test could read it. If the copy cannot run the tests because it lacks small files of code that git ignores, such as a `_version.py`, both copies get them. A test that passes at the commit with these files and fails now is `NO GOOD`. The ref then adds that a generated file may have to be generated again. A test that fails in both copies never counts as failed before in such a project, because such a file can be broken itself, or lead to your own folder, which is closed to the copies. Alone that is `NO CALL`, and next to a real break a note names these tests. Files that we recognise as secret by their name or content are not taken along. `node_modules`, `.venv` and git submodules are copied along. A project that is installed in its own `.venv`, as `pip install -e .` does, leads to the copy there, and in the sandbox the tests in a copy cannot read your working files. There is one exception to know: `coverage/`, `.coverage` and `.nyc_output` are taken for leftovers. If your own tests read something from there, a test that the change broke can be called `FAILED BEFORE TOO`.
+
+**A step before the tests.** If `npm test` first runs a build or a hook, and that fails here and at the commit, no test runs. That is `NO CALL`. If the ref knows the test tool, it names the command that runs the tests alone. That command does not build your code, so build it yourself before each run, or the tests see the old build.
+
+**Missing packages.** If Cargo, npm, pnpm, Yarn, Bun, uv, pip, Go or the shards tool of Crystal wants to download a package before the first test, it cannot: there is no internet in the sandbox. That is `NO CALL`, after one run, and the ref says what to do, for example to run `cargo fetch` once yourself. A wrong name in `Cargo.toml` looks the same from there. So if a file that names your packages changed since the commit, the ref says that this can be the reason too. It names the first package that the tool asked for, which need not be the wrong one. Yarn does not name any. Of pnpm, the ref only knows the message of version 10 for a package that it cannot look up. If pnpm has a lockfile and the download itself fails, that can still be `NO GOOD`. If something was built or tested before, or if anything else follows that message, the failure counts as any other. There is one exception: a check of plain parts joined with `&&`, such as `npm test && cargo test`. The ref then runs it once more to see where it stops. If every part before that one ended well and no failure was printed, it is `NO CALL`, and the ref says that the first part passes.
+
+**A new package.** An agent can write a package into `package.json` or `requirements.txt`, but it cannot always install it. When Vitest, Jest or pytest only miss a package that your project lists and that is not installed, it is `NO CALL`, with the command that installs it. If a test ran and failed, if there is any other error, or if your project does not list the package, the failure counts as any other.
 
 **Coverage.** A check can also fail because a limit for coverage is missed. The ref knows the messages of Jest, Vitest, nyc, c8 and pytest-cov. If a limit is missed now and was not missed at the commit, that is `NO GOOD`, also next to tests that failed before. If the run at the commit does not show its coverage, it is `NO CALL`. Vitest checks no limits while a test fails, unless `reportOnFailure` is on, so then nothing can be said about them.
 
@@ -313,7 +344,7 @@ Below that it says why there was no call. The oldest commit comes first.
 
 **When it says `NO GOOD`.** A test failed that this commit did not touch and that passed one commit earlier, and both happened at least three times. If the same test turns out to be flaky at another of these commits, no commit is blamed for it. Or the code cannot be read or built any more. Below it stands the first later commit where all tests pass again, if these tests are still there and not skipped.
 
-**When it says `NO CALL`.** The packages on your computer are those of today. A commit that asks for other packages, or for a newer Node or Python than yours, is not judged. The same goes for a failure in a commit that changed packages, for a new or changed test that fails, for a failure that another one may have hidden before, for flaky tests, for tests that need the internet or a file that git ignores, for a commit with another test command, and for a commit whose tests take too long. After two that take too long, it does not try the older ones. With `--check` the same command runs everywhere.
+**When it says `NO CALL`.** The packages on your computer are those of today. A commit that asks for other packages, or for a newer Node or Python than yours, is not judged, and neither is one whose packages would have to be downloaded. The same goes for a failure in a commit that changed packages, for a new or changed test that fails, for a failure that another one may have hidden before, for flaky tests, for tests that need the internet or a file that git ignores, for a commit with another test command, and for a commit whose tests take too long. After two that take too long, it does not try the older ones. With `--check` the same command runs everywhere.
 
 **It takes a while.** Every commit runs your tests once, and what looks like a break six times or more in all, so that chance blames nobody. It says how much time is left. Commits with the same files are tested once.
 
@@ -347,7 +378,7 @@ jobs:
       - uses: actions/checkout@v7
         with: { fetch-depth: 2, persist-credentials: false }
       - run: npm ci                          # what your tests need
-      - uses: deepvariance/touchdown@v0.12.0
+      - uses: deepvariance/touchdown@v0.16.1
         with:
           check: npm test                    # may be left out
 ```
@@ -377,7 +408,13 @@ Touchdown creates `.brain/` in your project. Git ignores it.
 | `check` | The check command, if you set one |
 | `rules.toml` | Your rules for this project, if you write any |
 
+In shell scripts (`.sh`, `.bash`, `.zsh`), the code map finds functions written as `deploy()`, `function deploy()` or `function deploy {`. The opening brace can also be on the next line.
+
+In Clojure files (`.clj`, `.cljs`, `.cljc`), the code map finds `ns`, `def`, `defonce`, `defn`, `defn-`, `defmacro`, `defmulti`, `defrecord`, `deftype` and `defprotocol` only when the opening parenthesis is in the first column. A `defmethod` adds to an existing multimethod, so it does not add another entry.
+
 In Haskell files (`.hs`), the code map finds `data`, `newtype`, `type` and `class` declarations. It finds functions by their type signatures at the start of a line, such as `total :: Cart -> Total`.
+
+In Markdown files (`.md`, `.mdx`), the code map skips headings inside code blocks fenced with backticks or tildes. A shell comment inside a block does not show up as a heading.
 
 `touchdown brain` shows what models are told. `touchdown brain forget` deletes it all. Secrets are never written there.
 

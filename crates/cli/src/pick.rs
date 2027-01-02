@@ -24,6 +24,12 @@ fn put(s: &str) {
     let _ = std::io::stdout().flush();
 }
 
+/// Whether a character key types text instead of acting as a Ctrl shortcut.
+/// Ctrl+Alt is kept because Windows reports AltGr as Ctrl+Alt.
+fn types_char(modifiers: KeyModifiers) -> bool {
+    !modifiers.contains(KeyModifiers::CONTROL) || modifiers.contains(KeyModifiers::ALT)
+}
+
 /// Which entries match every typed word.
 fn matching(items: &[(String, String)], filter: &str) -> Vec<usize> {
     let words: Vec<String> = filter.to_lowercase().split_whitespace().map(String::from).collect();
@@ -77,7 +83,11 @@ pub fn choose(title: &str, items: &[(String, String)], at: usize) -> Result<usiz
                 KeyCode::Backspace => {
                     filter.pop();
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Char('u') if !types_char(k.modifiers) => {
+                    filter.clear();
+                    at = 0;
+                }
+                KeyCode::Char(c) if types_char(k.modifiers) => {
                     filter.push(c);
                     at = 0;
                 }
@@ -106,8 +116,8 @@ pub fn ask(question: &str, secret: bool) -> Result<String, String> {
                     break Err("Cancelled.".to_string());
                 }
                 KeyCode::Esc => break Err("Cancelled.".into()),
-                KeyCode::Char('u') if k.modifiers.contains(KeyModifiers::CONTROL) => s.clear(),
-                KeyCode::Char(c) => s.push(c),
+                KeyCode::Char('u') if !types_char(k.modifiers) => s.clear(),
+                KeyCode::Char(c) if types_char(k.modifiers) => s.push(c),
                 KeyCode::Backspace => {
                     s.pop();
                 }
@@ -145,5 +155,16 @@ mod tests {
         assert_eq!(matching(&items, "open"), [0, 2]);
         assert_eq!(matching(&items, "computer ol"), [1]);
         assert!(matching(&items, "zzz").is_empty());
+    }
+
+    #[test]
+    fn ctrl_shortcuts_do_not_type_but_altgr_does() {
+        // Plain letter types.
+        assert!(types_char(KeyModifiers::NONE));
+        assert!(types_char(KeyModifiers::SHIFT));
+        // Ctrl+W (and Ctrl+U) do not type.
+        assert!(!types_char(KeyModifiers::CONTROL));
+        // AltGr on Windows arrives as Ctrl+Alt, so '@' still types.
+        assert!(types_char(KeyModifiers::CONTROL | KeyModifiers::ALT));
     }
 }

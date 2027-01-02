@@ -44,7 +44,11 @@ write(
   json({
     name: npm,
     ...shared,
-    keywords: ["ai", "agent", "coding", "cli", "terminal"],
+    // People search npm with these. Only what Touchdown really does or works with.
+    keywords: [
+      ...["ai", "agent", "ai-agent", "coding-agent", "ai-coding", "ai-coding-agent", "agentic-coding", "coding", "cli", "terminal", "tui"],
+      ...["test", "testing", "test-runner", "ci", "git", "mcp", "claude-code", "openai", "anthropic", "gemini", "ollama", "openrouter"],
+    ],
     bin: { touchdown: "bin/touchdown" },
     files: ["bin", "find.cjs", "postinstall.cjs"],
     scripts: { postinstall: "node postinstall.cjs" },

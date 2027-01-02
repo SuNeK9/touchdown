@@ -9,6 +9,7 @@ use touchdown_core::config::{Config, Home, project_root};
 use touchdown_core::connect::{self, Connected, Field, PROVIDERS, key_from_env};
 use touchdown_core::mcp::ServerConfig;
 use touchdown_core::router::{Level, Router};
+use touchdown_core::rules::Rules;
 use touchdown_core::{account, sandbox, signin};
 use touchdown_models::{Cancel, Provider, Secret, login as sign_in};
 use touchdown_tui::style::{bold, clean, dim, green, red, yellow};
@@ -219,8 +220,12 @@ fn other(home: &Home, a: &Args, id: &str) -> Res {
         }
         conf.format = f.into();
     }
-    let number =
-        |n: &str| a.get(n).map(|v| v.parse::<f64>().map_err(|_| format!("--{n} needs a number"))).transpose();
+    let number = |n: &str| {
+        let read = |v| {
+            touchdown_core::config::amount(v).ok_or(format!("--{n} needs a number, 0 or more, not `{v}`."))
+        };
+        a.get(n).map(read).transpose()
+    };
     conf.context = number("context")?.map(|n| n as u64).or(conf.context);
     conf.input_price = number("input-price")?.or(conf.input_price);
     conf.output_price = number("output-price")?.or(conf.output_price);
@@ -248,10 +253,27 @@ fn other(home: &Home, a: &Args, id: &str) -> Res {
     first_model(home, &id, &c)
 }
 
-pub fn logout(home: &Home, id: &str) -> Res {
-    let ended = if id == "chatgpt" { account::sign_out(home) } else { Ok(true) };
-    home.save_key(id, None)?;
+pub fn logout(home: &Home, name: &str) -> Res {
     let mut c = Config::load(home)?;
+    let saved = home.saved_keys();
+    let has = |id: &str| saved.iter().any(|k| k == id) || c.providers.contains_key(id) || c.web.search == id;
+    // `login` writes names in small letters. In a file that somebody wrote by hand it can be different.
+    let small = name.to_lowercase();
+    let id = if has(name) { name } else { &small };
+    let had = has(id);
+    let ended = if id == "chatgpt" { account::sign_out(home) } else { Ok(true) };
+    // Also without a key, because this says so if the file cannot be read.
+    home.save_key(id, None)?;
+    if !had && id != "chatgpt" {
+        let mut t = format!("There is no saved key for `{}`, so nothing was removed.", clean(name));
+        if !saved.is_empty() {
+            t += &format!(" Saved here: {}.", clean(&saved.join(", ")));
+        }
+        if let Some(w) = still_used(home, id) {
+            t += &format!(" {w}");
+        }
+        return Err(t);
+    }
     c.providers.remove(id);
     if c.web.search == id {
         c.web = Default::default();
@@ -265,13 +287,23 @@ pub fn logout(home: &Home, id: &str) -> Res {
         "chatgpt" => println!("You were not signed in with ChatGPT."),
         _ => println!("Removed the {id} key from this computer."),
     }
-    if let Some((var, _)) = key_from_env(id) {
-        println!("{}", dim(&format!("{var} is still set in your shell and will still be used.")));
+    if let Some(w) = still_used(home, id) {
+        println!("{}", dim(&w));
     }
     ok()
 }
 
-pub fn doctor(router: &Router, dir: &Path) -> Res {
+/// A key from another place, which `logout` does not remove.
+fn still_used(home: &Home, id: &str) -> Option<String> {
+    if let Some((var, _)) = key_from_env(id) {
+        return Some(format!("{var} is still set in your shell and will still be used."));
+    }
+    let shared = id == "tensorfactory" && home.key(id, None).is_some();
+    shared.then(|| "The key in ~/.config/tensorfactory/api_key is still there and will still be used.".into())
+}
+
+/// `mistake`: why the settings could not be read.
+pub fn doctor(router: &Router, dir: &Path, mistake: Option<String>) -> Res {
     let mut good = true;
     let mut line = |state: Result<String, String>, what: &str, needed: bool| match state {
         Ok(s) => println!("{} {what} {}", green("✓"), dim(&clean(&s))),
@@ -280,6 +312,15 @@ pub fn doctor(router: &Router, dir: &Path) -> Res {
             println!("{} {what} {}", if needed { red("✗") } else { yellow("!") }, clean(&e));
         }
     };
+    // Nothing starts with these. The other lines are for the usual settings then.
+    let home = router.home();
+    let hooks = touchdown_core::hooks::read(&home.path("hooks.json"), false).err();
+    let rules = project_root(dir).ok().and_then(|r| Rules::of_project(&r, &home.0).err());
+    for (what, e) in [("settings", mistake), ("hooks", hooks), ("rules", rules)] {
+        if let Some(e) = e {
+            line(Err(e.trim_end().into()), what, true);
+        }
+    }
     let git = Command::new("git").arg("--version").output().ok().filter(|o| o.status.success());
     line(
         git.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -314,10 +355,29 @@ pub fn doctor(router: &Router, dir: &Path) -> Res {
     }
     line(project_root(dir).map(|r| r.display().to_string()), "project", false);
     if let Ok(r) = project_root(dir) {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        // Made new, or not used: in a temporary folder for everybody, one that is there already could belong
+        // to somebody else and hold a link to a file of ours.
+        let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
+        let scratch = std::env::temp_dir().join(format!("td-doctor-{}-{now}", std::process::id()));
+        let check = match std::fs::create_dir(&scratch) {
+            Ok(()) => {
+                let scratch = TempDir(scratch);
+                touchdown_brain::Brain::visit(&r, &router.home().0, &scratch.0)
+                    .map(|b| touchdown_core::agent::check_of(&b, &r))
+            }
+            Err(e) => Err(e),
+        };
+        let check = check.unwrap_or_else(|_| {
+            touchdown_brain::check_command(&r).or_else(|| touchdown_brain::build_command(&r))
+        });
         line(
-            touchdown_brain::check_command(&r)
-                .or_else(|| touchdown_brain::build_command(&r))
-                .ok_or("none found; set one with touchdown check \"npm test\"".into()),
+            check.ok_or("none found; set one with touchdown check \"npm test\"".into()),
             "check command",
             false,
         );

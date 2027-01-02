@@ -46,7 +46,7 @@ pub struct Said {
 
 /// Reads `hooks.json`. `boxed` for hooks that came with a project.
 pub fn read(path: &Path, boxed: bool) -> crate::Result<Vec<Hook>> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Ok(vec![]) };
+    let Some(text) = crate::config::settings(path)? else { return Ok(vec![]) };
     let wrong = |m: String| format!("{} has a mistake: {m}", path.display());
     let v: Value = serde_json::from_str(&text).map_err(|e| wrong(e.to_string()))?;
     let folder = path.parent().unwrap_or(Path::new("/"));
@@ -121,7 +121,19 @@ impl Hooks {
                             said.go_on = Some(why().into());
                             return said;
                         }
-                        // "allow" changes nothing: Touchdown's own safety always has the last word.
+                        // These change nothing: Touchdown's own safety always has the last word.
+                        Some("" | "allow" | "approve" | "continue") => {}
+                        // Probably meant as a refusal, such as "denied". A step that runs cannot be taken back.
+                        _ if event == "PreToolUse" && !v["decision"].is_null() => {
+                            let why = format!(
+                                "the {event} hook `{}` answered with the decision {}, which Touchdown does not know. Known are \"deny\" and \"allow\"",
+                                one_line(&h.line(), 60),
+                                one_line(&v["decision"].to_string(), 60)
+                            );
+                            said.failed.push(format!("The step was stopped: {why}."));
+                            said.deny = Some(why);
+                            return said;
+                        }
                         _ => {}
                     }
                 }

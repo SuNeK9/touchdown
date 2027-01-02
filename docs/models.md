@@ -74,4 +74,6 @@ touchdown music "lo-fi, soft piano" --seconds 60
 touchdown transcribe call.mp3
 ```
 
+With `-o`, choose an existing folder. If the folder is missing, Touchdown stops before asking the service to make anything.
+
 The agent can do the same while it works. Anything above $0.05 asks first. To use this with Blender, HyperFrames or your own videos, see [ready-made connections](extending.md#blender-hyperframes-and-video-editing).

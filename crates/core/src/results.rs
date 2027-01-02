@@ -3,6 +3,8 @@
 use crate::Result;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -10,6 +12,7 @@ pub(crate) mod blocked;
 pub(crate) mod coverage;
 pub(crate) mod extras;
 mod runs;
+pub(crate) mod unfetched;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +29,9 @@ pub struct Checked {
     /// Where the failures are: classes, packages and files.
     #[serde(skip)]
     pub places: Vec<String>,
+    /// For names that several tests can have: what the output says about which of them failed, such as the
+    /// package, the file or `2 of 3`. Empty when it does not say.
+    pub which: Box<BTreeMap<String, BTreeSet<String>>>,
     /// The output was so long that a part of it was not read.
     #[serde(skip)]
     pub cut: bool,
@@ -66,6 +72,13 @@ pub struct Check {
     pub timed_out: bool,
     /// A program that the check needs is not installed, so nothing was tested.
     pub missing: bool,
+    /// The sandbox kept Cargo from getting packages before anything was tested.
+    pub closed: bool,
+    /// Or there was no internet to get them from.
+    pub unfetched: Option<unfetched::Unfetched>,
+    /// It was killed, ended from outside or could not be started. That can be the fault of the code, so it
+    /// counts as a failure, but not as the same one as another.
+    pub killed: bool,
     pub text: String,
     /// What running it again showed about a failure, for the model.
     pub hint: String,
@@ -75,7 +88,7 @@ pub struct Check {
 impl Check {
     /// Nobody knows whether the work passes: that is neither good nor bad.
     pub fn unknown(&self) -> bool {
-        self.timed_out || self.missing
+        self.timed_out || self.missing || self.closed || self.unfetched.is_some()
     }
 }
 
@@ -309,7 +322,7 @@ fn skipped(text: &str) -> Option<u32> {
         .or_else(|| number(r"(?m)^(?:OK|FAILED) \(.*?(?:skipped|expected failures)=(\d+)", text, &UNITTEST))
 }
 
-fn failed(text: &str) -> Vec<String> {
+fn failed(text: &str, node: Option<&runs::Node>) -> Vec<String> {
     static LINE: OnceLock<Regex> = OnceLock::new();
     let re = LINE.get_or_init(|| {
         Regex::new(concat!(
@@ -329,7 +342,14 @@ fn failed(text: &str) -> Vec<String> {
     let lines: Vec<&str> = text.lines().collect();
     // Jest's own reader knows its headings from its tests, and which file a test is in.
     let jest = runs::jest(text);
-    let mut out = jest.clone().unwrap_or_default();
+    let mut out: Vec<String> = vec![];
+    for name in jest.iter().flatten() {
+        if !out.contains(name) {
+            out.push(name.clone());
+        }
+    }
+    // So does the one of Node, and in which groups.
+    out.extend(node.iter().flat_map(|n| n.names.iter().cloned()));
     // Pytest names a file that it could not load only in its last part. Before that, it can be a log line.
     let last = lines.iter().position(|l| l.contains(" short test summary info ")).unwrap_or(lines.len());
     let mut go: Vec<String> = vec![];
@@ -339,7 +359,8 @@ fn failed(text: &str) -> Vec<String> {
         let Some(name) = c.iter().skip(1).flatten().next() else { continue };
         let group = |l: &&str| l.trim() == "failureType: 'subtestsFailed'";
         let about = lines[i + 1..].iter().take_while(|l| l.trim() != "...").take(12);
-        if c.name("node").is_some() && i < list
+        if node.is_some() && (c.name("node").is_some() || c.name("tap").is_some())
+            || c.name("node").is_some() && i < list
             || c.name("tap").is_some() && about.into_iter().any(group)
             || c.name("jest").is_some() && jest.is_some()
             || c.name("file").is_some() && i < last
@@ -386,6 +407,68 @@ fn places(text: &str, failed: &[String]) -> Vec<String> {
     out
 }
 
+/// See [`Checked::which`]. `said` is what the readers of single tools know.
+fn which_tests(
+    text: &str,
+    names: &[String],
+    each: Option<&Vec<String>>,
+    said: &[(String, String)],
+) -> BTreeMap<String, BTreeSet<String>> {
+    static CASE: OnceLock<Regex> = OnceLock::new();
+    let case = CASE.get_or_init(|| Regex::new(r"^(?:FAIL|ERROR): ((\S+) \(.+)$").expect("built-in pattern"));
+    // In one package or class only one test can have the name. Go and Cargo name it after its tests.
+    let (mut sure, mut open) = (vec![], vec![]);
+    for l in text.lines() {
+        let place = l.strip_prefix("FAIL\t").and_then(|r| r.split_whitespace().next());
+        if let Some(place) = place.or(l.strip_prefix("error: test failed, to rerun pass ")) {
+            sure.extend(open.drain(..).map(|n| (n, place.to_string())));
+        } else if let Some(c) = case.captures(l) {
+            sure.push((c[2].to_string(), c[1].trim_end().to_string()));
+        } else if l.contains("FAIL") {
+            open.extend(failed(l, None));
+        }
+    }
+    let sorted = |all: &[(String, String)]| {
+        let mut by_name = BTreeMap::<String, BTreeSet<String>>::new();
+        for (n, p) in all {
+            by_name.entry(n.clone()).or_default().insert(p.clone());
+        }
+        by_name
+    };
+    let (sure, said) = (sorted(&sure), sorted(said));
+    let mut times = BTreeMap::new();
+    let all = each.map_or(names, |e| &e[..]);
+    all.iter().for_each(|n| *times.entry(runs::bare(n)).or_insert(0) += 1);
+    let mut out = BTreeMap::new();
+    for name in names {
+        let bare = runs::bare(name);
+        let times = times.get(bare).copied().unwrap_or(1);
+        if let Some(known) = sure.get(bare) {
+            out.insert(name.clone(), known.clone());
+        } else if let Some(said) = said.get(bare) {
+            // Two failures in one file can be any two of the tests with this name there.
+            out.insert(name.clone(), if said.len() >= times { said.clone() } else { BTreeSet::new() });
+        } else if times > 1 {
+            out.insert(name.clone(), BTreeSet::new());
+        }
+    }
+    out
+}
+
+/// Node and others write whole paths. In a copy of the project they would be others.
+pub(crate) fn without_root<'a>(text: &'a str, root: &Path) -> Cow<'a, str> {
+    let real = root.canonicalize().unwrap_or_default();
+    let mut text = Cow::Borrowed(text);
+    for root in [root, &real].map(|r| r.display().to_string()) {
+        if root.len() > 1 && text.contains(&root) {
+            let whole = format!(r"(^|[^\w./-])(?:file://)?{}/", regex::escape(&root));
+            let whole = Regex::new(&format!("(?m){whole}")).expect("escaped");
+            text = whole.replace_all(&text, "$1").into_owned().into();
+        }
+    }
+    text
+}
+
 /// Cargo runs no more test programs after one that fails, and other tools can be asked to do the same.
 fn stopped_early(text: &str) -> bool {
     let cargo = text.contains("test failed, to rerun pass");
@@ -399,18 +482,20 @@ fn stopped_early(text: &str) -> bool {
 pub fn read(ok: bool, text: &str) -> Checked {
     let text = &*runs::unmixed(text);
     let mut runs = runs::read(text);
+    let node = runs::node(text);
     let sum = |first: Option<u32>, more: fn(&runs::Runs) -> u32| {
         first.into_iter().chain(runs.iter().map(more)).reduce(u32::saturating_add)
     };
     let (passed, skipped) = (sum(passed(text), |r| r.passed), sum(skipped(text), |r| r.skipped));
     let (mut names, mut spots, mut count, mut all) = (vec![], vec![], None, None);
+    let mut which = BTreeMap::new();
     let lost = runs.iter().any(|r| !r.failed.is_empty() && !r.complete());
     if !ok {
         let others = broken(text);
         count = sum(others, |r| r.broken);
-        names = failed(text);
+        names = failed(text, node.as_ref());
         // With one name missing, the others would say that nothing else failed.
-        if !runs.iter().all(runs::Runs::complete) {
+        if !runs.iter().all(runs::Runs::complete) || node.as_ref().is_some_and(|n| !n.whole) {
             names.clear();
         } else {
             names.extend(runs::once(runs.iter_mut().flat_map(|r| std::mem::take(&mut r.failed)).collect()));
@@ -420,11 +505,15 @@ pub fn read(ok: bool, text: &str) -> Checked {
             None | Some(0) if runs.iter().any(|r| r.broken > 0) => {
                 (!names.is_empty() && !stopped_early(text)).then(|| names.clone())
             }
-            _ if runs.iter().all(|r| r.broken == 0) => each(text, others, &names),
+            _ if runs.iter().all(|r| r.broken == 0) => each(text, others, &names, node.as_ref()),
             _ => None,
         };
         spots = places(text, &names);
         spots.extend(runs.iter_mut().flat_map(|r| std::mem::take(&mut r.places)));
+        let mut said = runs::listed(text);
+        said.extend(node.into_iter().flat_map(|n| n.which));
+        said.extend(runs.iter_mut().flat_map(|r| std::mem::take(&mut r.which)));
+        which = which_tests(text, &names, all.as_ref(), &said);
     }
     Checked {
         ok,
@@ -432,6 +521,7 @@ pub fn read(ok: bool, text: &str) -> Checked {
         skipped,
         failed: names,
         places: spots,
+        which: which.into(),
         broken: count,
         early: !ok && stopped_early(text),
         lost: !ok && lost,
@@ -442,7 +532,7 @@ pub fn read(ok: bool, text: &str) -> Checked {
 }
 
 /// See [`Checked::each`]. `broken` is what the tool counts, `names` are the different names in the whole text.
-fn each(text: &str, broken: Option<u32>, names: &[String]) -> Option<Vec<String>> {
+fn each(text: &str, broken: Option<u32>, names: &[String], node: Option<&runs::Node>) -> Option<Vec<String>> {
     static SUITES: OnceLock<Regex> = OnceLock::new();
     // A file of tests that could not be read is in no count. Unittest gives an unexpected success no name.
     let unnamed = ["Test suite failed to run", "Failed Suites", "unexpected successes="];
@@ -454,16 +544,29 @@ fn each(text: &str, broken: Option<u32>, names: &[String]) -> Option<Vec<String>
     if starts("error: test failed, to rerun pass") > starts("test result: FAILED") {
         return None;
     }
+    if let Some(node) = node {
+        // It has counted already. Another tool in the same output can have failures of its own.
+        return (node.whole && broken == Some(node.count) && names == node.names && !names.is_empty())
+            .then(|| names.to_vec());
+    }
+    // Several tests of Jest can share a name.
+    if let Some(all) = runs::jest(text)
+        && broken == Some(all.len() as u32)
+        && !all.is_empty()
+        && all.iter().collect::<BTreeSet<_>>() == names.iter().collect()
+    {
+        return Some(all);
+    }
     // Node lists the failures again at the end.
     let once = text.split("\u{2716} failing tests:").next().unwrap_or(text);
-    let all: Vec<String> = once.lines().flat_map(failed).collect();
+    let all: Vec<String> = once.lines().flat_map(|l| failed(l, None)).collect();
     let Some(count) = broken else {
         return (!all.is_empty() && go_named_all(text)).then_some(all);
     };
     let count = count as usize;
     // Node names a group with a failure in it as well, but does not count it.
     let groups = number(r"(?m)^(?:#|\u{2139}) suites (\d+)", text, &SUITES).unwrap_or(0) as usize;
-    let one_each = all.iter().collect::<std::collections::BTreeSet<_>>().len();
+    let one_each = all.iter().collect::<BTreeSet<_>>().len();
     let fits = count == one_each || (all.len().saturating_sub(groups)..=all.len()).contains(&count);
     if count > 0 && names.len() == count {
         // As many different names as failures, so each has its own. Some can only be read in the whole text.
@@ -501,6 +604,16 @@ pub fn short(name: &str) -> &str {
 const FILE: &str = "last_check.json";
 
 impl Checked {
+    /// Whether `name`, which failed here and in `old`, is surely the same test. Where several tests have that
+    /// name, both outputs have to say which one it was.
+    pub fn same_test(&self, old: &Checked, name: &str) -> bool {
+        match (self.which.get(name), old.which.get(name)) {
+            (None, None) => true,
+            (Some(now), Some(old)) => !now.is_empty() && now.is_subset(old),
+            _ => false,
+        }
+    }
+
     pub fn load(brain: &Path) -> Option<Checked> {
         serde_json::from_slice(&std::fs::read(brain.join(FILE)).ok()?).ok()
     }
@@ -623,6 +736,53 @@ mod tests {
     }
 
     #[test]
+    fn says_which_of_the_tests_with_one_name_failed() {
+        // Whether `old` shows that what fails in `now` failed there too.
+        let sure = |now: &str, old: &str| {
+            let (now, old) = (read(false, now), read(false, old));
+            let all = |c: &Checked| c.each.as_ref().is_some_and(|e| !e.is_empty());
+            assert!(all(&now) && all(&old) && now.failed == old.failed, "{now:?} {old:?}");
+            now.failed.iter().all(|n| now.same_test(&old, n))
+        };
+        // Cargo and Go name the package after its tests. In each pair, two tests changed places.
+        let cargo = |a: &str, b: &str| {
+            let one = |t: &str, p: &str| {
+                format!(
+                    "test t::{t} ... FAILED\ntest result: FAILED. 1 passed; 1 failed; 0 ignored\nerror: test failed, to rerun pass `-p {p} --lib`\n"
+                )
+            };
+            format!("{}{}error: 2 targets failed:\n", one(a, "one"), one(b, "two"))
+        };
+        let (x, y) = (cargo("x", "x"), cargo("x", "y"));
+        assert!(sure(&x, &x) && sure(&y, &y));
+        let go = |a: &str, b: &str| {
+            format!(
+                "--- FAIL: {a} (0.00s)\nFAIL\nFAIL\tapp/one\t0.1s\n--- FAIL: {b} (0.00s)\nFAIL\nFAIL\tapp/two\t0.1s\n"
+            )
+        };
+        assert!(sure(&go("TestX", "TestX"), &go("TestX", "TestX")));
+        for (now, old) in [(cargo("x", "y"), cargo("y", "x")), (go("TestX", "TestY"), go("TestY", "TestX"))] {
+            let (now, old) = (read(false, &now), read(false, &old));
+            assert!(now.places == old.places && now.failed.iter().all(|n| old.failed.contains(n)));
+            assert!(!now.failed.iter().any(|n| now.same_test(&old, n)), "{now:?}");
+        }
+        let unit = "FAIL: test_a (m.A.test_a)\nFAIL: test_a (m.B.test_a)\nRan 3 tests in 0s\n\nFAILED (failures=2)\n";
+        assert!(sure(unit, unit));
+        // One of the two is repaired, and that says nothing against the other.
+        let one = unit.replace("FAIL: test_a (m.B.test_a)\n", "").replace("=2", "=1");
+        assert!(sure(&one, unit) && !sure(unit, &one));
+        // Maven does not tell two modules apart.
+        let maven = "[ERROR] a.T.x -- Time elapsed: 0.1 s <<< FAILURE!\n";
+        let sum = |n: u32| format!("[ERROR] Tests run: 9, Failures: {n}, Errors: 0, Skipped: 0\n");
+        let (one, two) = (format!("{maven}{}", sum(1)), format!("{maven}{maven}{}", sum(2)));
+        assert!(sure(&one, &one) && !sure(&two, &two));
+        // TAP names tests that passed, too.
+        let tap = |a: &str, b: &str| format!("{a} 1 - adds\n{b} 2 - adds\n# pass 1\n# fail 1\n");
+        let (first, second) = (tap("not ok", "ok"), tap("ok", "not ok"));
+        assert!(sure(&first, &first) && !sure(&first, &second));
+    }
+
+    #[test]
     fn counts_what_failed() {
         for (text, n) in [
             (
@@ -664,7 +824,7 @@ mod tests {
         let cargo = "a --- FAILED\ntest result: FAILED. 1 passed; 1 failed;\nerror: test failed, to rerun pass `--lib`\n";
         let end = "error: 1 target failed:\n    `--lib`\n";
         for (text, n) in [
-            (node.to_string(), Some(4)),
+            (node.to_string(), Some(2)),
             (format!("{cargo}{end}"), Some(1)),
             // It stopped there. And then: another test program crashed.
             (cargo.into(), None),

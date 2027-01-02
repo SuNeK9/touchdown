@@ -75,11 +75,11 @@ impl Rules {
         self
     }
 
-    pub fn read(path: &Path) -> crate::Result<Rules> {
-        match std::fs::read_to_string(path) {
-            Ok(t) => toml::from_str(&t).map_err(|e| format!("{} has a mistake: {e}", path.display())),
-            Err(_) => Ok(Rules::default()),
-        }
+    /// The rules that the user wrote for the project in `root`.
+    pub fn of_project(root: &Path, home: &Path) -> crate::Result<Rules> {
+        let path = touchdown_brain::settings_dir(root, home).join("rules.toml");
+        let Some(t) = crate::config::settings(&path)? else { return Ok(Rules::default()) };
+        toml::from_str(&t).map_err(|e| format!("{} has a mistake: {e}", path.display()))
     }
 
     pub fn command(&self, line: &str, root: &Path) -> Decision {

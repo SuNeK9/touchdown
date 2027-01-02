@@ -214,7 +214,7 @@ fn total(r: &Record) -> String {
 pub fn watch(quiet: bool) -> Arc<dyn Ui> {
     let dumb = std::env::var_os("TERM").is_none_or(|t| t.is_empty() || t == "dumb");
     if quiet || dumb || !std::io::stderr().is_terminal() {
-        return Arc::new(Plain::new(quiet));
+        return Arc::new(Plain::new(quiet, Default::default()));
     }
     Arc::new(Moving::start())
 }

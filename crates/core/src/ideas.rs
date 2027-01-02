@@ -138,7 +138,10 @@ fn changed(root: &Path) -> Result<usize> {
         return Ok(0);
     }
     git::check_settings(root)?;
-    Ok(git::run(root, &["status", "--porcelain", "--no-renames"])?.lines().filter(|l| !l.is_empty()).count())
+    Ok(git::run(root, &["status", "--porcelain", "--no-renames", "--untracked-files=all"])?
+        .lines()
+        .filter(|l| !l.is_empty())
+        .count())
 }
 
 pub fn ago(t: u64) -> String {
@@ -191,6 +194,72 @@ mod tests {
             assert_eq!(labels(&f)[0], "Review my changes");
             assert_eq!(f.ideas()[0].note, "1 file");
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn counts_untracked_files_in_new_folder() {
+        let root = std::env::temp_dir().join(format!("td-ideas-untracked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        git::run(&root, &["init", "-q"]).unwrap();
+        std::fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(root.join("mod.txt"), "before\n").unwrap();
+        std::fs::write(root.join("del.txt"), "gone\n").unwrap();
+        git::run(&root, &["add", ".gitignore", "mod.txt", "del.txt"]).unwrap();
+        git::bytes(git::command(&root).args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@localhost",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]))
+        .unwrap();
+
+        let facts = Facts {
+            root: root.clone(),
+            files: 3,
+            code: true,
+            check: None,
+            last: None,
+            stale: false,
+            sessions: vec![],
+        };
+        let review_act = Act::Say(
+            "Review my changes that are not committed yet. Look for mistakes and things that are missing. Change nothing."
+                .into(),
+        );
+        assert_eq!(facts.ideas()[0].label, "Add the first tests");
+
+        // One untracked file displays "1 file".
+        std::fs::write(root.join("one.txt"), "1\n").unwrap();
+        let ideas = facts.ideas();
+        assert_eq!(ideas[0].label, "Review my changes");
+        assert_eq!(ideas[0].note, "1 file");
+        assert_eq!(ideas[0].act, review_act);
+
+        // A new directory with two untracked files displays "2 files".
+        std::fs::remove_file(root.join("one.txt")).unwrap();
+        std::fs::create_dir_all(root.join("pages")).unwrap();
+        std::fs::write(root.join("pages/1.html"), "1\n").unwrap();
+        std::fs::write(root.join("pages/2.html"), "2\n").unwrap();
+        let ideas = facts.ideas();
+        assert_eq!(ideas[0].label, "Review my changes");
+        assert_eq!(ideas[0].note, "2 files");
+        assert_eq!(ideas[0].act, review_act);
+
+        // Ignored files do not contribute to the count.
+        std::fs::write(root.join("ignored.txt"), "skip\n").unwrap();
+        assert_eq!(facts.ideas()[0].note, "2 files");
+
+        // Tracked modifications and deletions each count once.
+        std::fs::write(root.join("mod.txt"), "after\n").unwrap();
+        std::fs::remove_file(root.join("del.txt")).unwrap();
+        assert_eq!(facts.ideas()[0].note, "4 files");
+
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

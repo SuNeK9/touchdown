@@ -537,7 +537,7 @@ pub(crate) fn secret(full: &Path, root: &Path) -> bool {
 fn in_secret_folder(full: &Path, root: &Path, home: &Path) -> bool {
     let Ok(full) = full.strip_prefix(home) else { return false };
     let root = root.strip_prefix(home).unwrap_or(Path::new(""));
-    crate::sandbox::SECRET_FOLDERS.iter().any(|f| full.starts_with(f) && !root.starts_with(f))
+    crate::sandbox::private_places().any(|f| full.starts_with(f) && !root.starts_with(f))
 }
 
 /// The text of a file that belongs to `folder`. A project may bring links; one that leads to keys or
@@ -1222,7 +1222,7 @@ mod tests {
     fn private_folders_are_closed_and_projects_are_not() {
         let closed =
             |p: &str, root: &str| in_secret_folder(Path::new(p), Path::new(root), Path::new("/home/me"));
-        for f in crate::sandbox::SECRET_FOLDERS {
+        for f in crate::sandbox::private_places() {
             assert!(closed(&format!("/home/me/{f}/x"), "/home/me/app"), "{f}");
             // Also when the project is the home folder itself.
             assert!(closed(&format!("/home/me/{f}"), "/home/me"), "{f}");

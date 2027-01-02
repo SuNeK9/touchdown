@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
-use touchdown_brain::{Brain, build_command, check_command, pytest_list};
+use touchdown_brain::{Brain, build_command, check_command, is_loose, is_project, pytest_list};
 
 /// A folder that is gone after the test, also when the test fails.
 struct Gone(PathBuf);
@@ -51,6 +51,22 @@ fn maps_code_and_keeps_up_with_edits() {
     assert!(b.find("parse_day").contains("util.py:3"));
     // A second session starts from the saved map.
     assert_eq!(Brain::open(&p, &t.join("home")).unwrap().refresh().unwrap().updated, 0);
+}
+
+#[test]
+fn brief_uses_singular_for_one_file_and_plural_for_two() {
+    let t = temp("language-counts");
+    let p = t.join("p");
+    fs::write(p.join("src/only.py"), "def parse_date(s):\n    return s\n").unwrap();
+    fs::write(p.join("src/one.rs"), "fn one() {}\n").unwrap();
+    fs::write(p.join("src/two.rs"), "fn two() {}\n").unwrap();
+
+    let mut b = Brain::open(&p, &t.join("home")).unwrap();
+    b.refresh().unwrap();
+    let brief = b.brief(2000);
+
+    assert!(brief.contains("Python (1 file)"), "{brief}");
+    assert!(brief.contains("Rust (2 files)"), "{brief}");
 }
 
 #[test]
@@ -166,6 +182,132 @@ fn finds_out_that_a_project_uses_pytest() {
     fs::create_dir_all(p.join("venv/bin")).unwrap();
     fs::write(p.join("venv/bin/python"), "").unwrap();
     assert_eq!(check_command(&p).unwrap(), "venv/bin/python -m unittest -q");
+}
+
+#[test]
+fn finds_tests_for_pytest_in_deeper_folders() {
+    let t = temp("deeper");
+    let p = t.join("p");
+    let put = |f: &str, text: &str| {
+        fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+        fs::write(p.join(f), text).unwrap();
+    };
+    let clear = |f: &str| {
+        let top = p.join(f.split('/').next().unwrap());
+        if top.is_dir() { fs::remove_dir_all(top).unwrap() } else { fs::remove_file(top).unwrap() }
+    };
+    let (plain, unit) = (
+        "def test_a():\n    assert True\n",
+        "import unittest\nclass A(unittest.TestCase):\n    def test_a(self): pass\n",
+    );
+    let pytest = Some("python3 -m pytest -q".to_string());
+    for f in ["tests/unit/test_a.py", "src/app/tests/test_b.py", "app/test_c.py", "a/b/c/d/e/f/g_test.py"] {
+        put(f, plain);
+        assert_eq!(check_command(&p), pytest, "{f}");
+        clear(f);
+    }
+    // A test file of somebody else gives the project no check, and neither does what git ignores.
+    put(".gitignore", "/made/\n");
+    put("envs/mine/pyvenv.cfg", "home = /usr/bin\n");
+    put("libs/other/.git", "gitdir: ../../.git/modules/other\n");
+    put("requirements.txt", "pytest\n");
+    for dir in [
+        "made",
+        ".venv/lib/python3.13/site-packages",
+        "venv/lib",
+        "envs/mine/lib",
+        "env/x",
+        "libs/other/tests",
+        "web/node_modules/x",
+        "app/vendor/x",
+        "app/_vendor/x",
+        "third_party/x/tests",
+        "lib/site-packages/x",
+        ".tox/py",
+        "build/lib/app/tests",
+        "external/x",
+    ] {
+        let f = format!("{dir}/test_a.py");
+        put(&f, plain);
+        assert_eq!(check_command(&p), None, "{f}");
+    }
+    // Next to all of them, the project's own test counts.
+    put("tests/unit/test_a.py", unit);
+    assert_eq!(check_command(&p), pytest);
+    // Without a sign of pytest it stays as it was: unittest may find nothing there and say that all is well.
+    clear("requirements.txt");
+    assert_eq!(check_command(&p), None);
+    put("tests/unit/conftest.py", "");
+    assert_eq!(check_command(&p), pytest);
+    // The name alone makes no test.
+    put("tests/unit/test_a.py", "DATA = 1\n");
+    assert_eq!(check_command(&p), None);
+}
+
+/// A build says nothing about the tests, so in a Python project they win, wherever they are.
+#[test]
+fn tests_for_pytest_win_over_a_build_in_a_python_project() {
+    let t = temp("tests-first");
+    let p = t.join("p");
+    let check = |files: &[(&str, &str)]| {
+        fs::remove_dir_all(&p).unwrap();
+        for (f, text) in files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert!(build_command(&p).is_some(), "{files:?}");
+        check_command(&p)
+    };
+    let pytest = Some("python3 -m pytest -q".to_string());
+    let (make, npm) =
+        (("Makefile", "build:\n\ttrue\n"), ("package.json", r#"{"scripts":{"build":"vite build"}}"#));
+    let deep = ("tests/unit/test_a.py", "def test_a(): pass\n");
+    for sign in [
+        ("pyproject.toml", ""),
+        ("setup.py", ""),
+        ("setup.cfg", ""),
+        ("requirements.txt", "flask\n"),
+        ("requirements-dev.txt", ""),
+        ("pytest.ini", "[pytest]\n"),
+        ("tox.ini", "[pytest]\n"),
+    ] {
+        assert_eq!(check(&[make, sign, deep]), pytest, "{sign:?}");
+        assert_eq!(check(&[npm, sign, deep]), pytest, "{sign:?}");
+        // Without tests the build stays.
+        assert_eq!(check(&[make, sign]), None, "{sign:?}");
+    }
+    assert_eq!(check(&[make, deep]), None);
+    // A tox.ini that has nothing to do with pytest is no sign.
+    assert_eq!(check(&[make, ("tox.ini", "[flake8]\n"), deep]), None);
+    // In the usual folders they have always won, in every project.
+    assert_eq!(check(&[make, ("tests/test_a.py", "def test_a(): pass\n")]), pytest);
+    // Another command for tests keeps its place.
+    let both = ("Makefile", "build:\n\ttrue\ntest:\n\ttrue\n");
+    assert_eq!(check(&[both, ("pyproject.toml", ""), deep]).as_deref(), Some("make test"));
+}
+
+#[test]
+fn deeper_tests_for_pytest_change_no_other_check() {
+    let t = temp("deeper-same");
+    let p = t.join("p");
+    let same = |files: &[(&str, &str)], want: &str| {
+        fs::remove_dir_all(&p).unwrap();
+        for (f, text) in
+            files.iter().chain(&[("tools/x/tests/test_a.py", "import pytest\ndef test_a(): pass\n")])
+        {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        let now = check_command(&p).or_else(|| build_command(&p));
+        assert_eq!(now.as_deref(), Some(want), "{files:?}");
+    };
+    same(&[("Cargo.toml", "[package]\n")], "cargo test -q");
+    same(&[("Makefile", "test:\n\ttrue\n")], "make test");
+    same(&[("Makefile", "build:\n\ttrue\n")], "make build");
+    same(&[("package.json", r#"{"scripts":{"build":"vite build"}}"#)], "npm run build");
+    same(&[("build.zig", "b.step(\"test\", \"x\")")], "zig build test");
+    same(&[("Gemfile", ""), ("spec/a_spec.rb", "")], "bundle exec rspec");
+    same(&[("tests/test_a.py", "import unittest\n")], "python3 -m unittest discover -q -s tests -t .");
 }
 
 #[test]
@@ -421,6 +563,68 @@ fn detects_haskell() {
 }
 
 #[test]
+fn detects_sbt() {
+    let t = temp("sbt");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("build.sbt", ""), ("src/test/scala/AppSuite.scala", "")], Some("sbt test")),
+        (&[("build.sbt", ""), ("core/src/test/scala/CoreSuite.scala", "")], Some("sbt test")),
+        (&[("build.sbt", "")], None),
+        (&[("build.sbt", ""), ("src/main/scala/App.scala", "")], None),
+        (&[("src/test/scala/AppSuite.scala", "")], None),
+        (
+            &[("Makefile", "test:\n"), ("build.sbt", ""), ("src/test/scala/AppSuite.scala", "")],
+            Some("make test"),
+        ),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
+fn detects_foundry() {
+    let t = temp("foundry");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("foundry.toml", ""), ("test/Counter.t.sol", "")], Some("forge test")),
+        (&[("foundry.toml", ""), ("test/unit/Counter.t.sol", "")], Some("forge test")),
+        (&[("foundry.toml", "")], None),
+        (&[("foundry.toml", ""), ("src/Counter.sol", "")], None),
+        (&[("foundry.toml", ""), ("lib/forge-std/test/Std.t.sol", "")], None),
+        (&[("test/Counter.t.sol", "")], None),
+        (&[("foundry.toml", ""), ("test/Helper.sol", ""), ("script/Deploy.s.sol", "")], None),
+        (
+            &[
+                ("foundry.toml", ""),
+                ("test/Counter.t.sol", ""),
+                ("package.json", r#"{"scripts": {"test": "x"}}"#),
+            ],
+            Some("npm test"),
+        ),
+        (&[("foundry.toml", ""), ("test/Counter.t.sol", ""), ("package.json", "{}")], Some("forge test")),
+        (
+            &[("foundry.toml", ""), ("test/Counter.t.sol", ""), ("justfile", "test:\n    forge test\n")],
+            Some("just test"),
+        ),
+        (&[("Makefile", "test:\n"), ("foundry.toml", ""), ("test/Counter.t.sol", "")], Some("make test")),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_gleam() {
     let t = temp("gleam");
     type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
@@ -432,6 +636,39 @@ fn detects_gleam() {
         (&[("test/app_test.gleam", "")], None),
         (
             &[("Makefile", "test:\n"), ("gleam.toml", "name = \"app\"\n"), ("test/app_test.gleam", "")],
+            Some("make test"),
+        ),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
+fn detects_dart() {
+    let t = temp("dart");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("pubspec.yaml", "name: app\n"), ("test/app_test.dart", "")], Some("dart test")),
+        (&[("pubspec.yaml", "name: app\n"), ("test/unit/app_test.dart", "")], Some("dart test")),
+        (
+            &[
+                ("pubspec.yaml", "name: app\ndependencies:\n  flutter:\n    sdk: flutter\n"),
+                ("test/widget_test.dart", ""),
+            ],
+            Some("flutter test"),
+        ),
+        (&[("pubspec.yaml", "name: app\n# sdk: flutter\n"), ("test/app_test.dart", "")], Some("dart test")),
+        (&[("pubspec.yaml", "name: app\n")], None),
+        (&[("pubspec.yaml", "name: app\n"), ("test/app.dart", "")], None),
+        (&[("test/app_test.dart", "")], None),
+        (
+            &[("Makefile", "test:\n"), ("pubspec.yaml", "name: app\n"), ("test/app_test.dart", "")],
             Some("make test"),
         ),
     ];
@@ -474,6 +711,8 @@ fn detects_zig() {
     }
 }
 
+// Windows has no mark for programs, so there is nothing to work around.
+#[cfg(unix)]
 #[test]
 fn detects_maven_wrapper() {
     let t = temp("maven");
@@ -548,6 +787,202 @@ fn detects_crystal() {
 }
 
 #[test]
+fn detects_lua() {
+    let t = temp("lua");
+    let cases: &[(&[&str], Option<&str>)] = &[
+        (&[".busted", "spec/mod_spec.lua"], Some("busted")),
+        (&["app.rockspec", "spec/nested/mod_spec.lua"], Some("busted")),
+        (&["app.rockspec", "spec/mod_spec.lua", "Makefile"], Some("make test")),
+        // A spec helper is no test, and without `.busted` or a top-level rockspec the answer stays as today.
+        (&[".busted", "spec/helper.lua"], None),
+        (&["spec/mod_spec.lua"], None),
+        (&["app.rockspec", "spec/helper.lua"], None),
+        // A rockspec in a folder of its own says nothing about these tests.
+        (&[".busted", "rockspecs/app.rockspec", "spec/mod_spec.lua"], Some("busted")),
+        (&["rockspecs/app.rockspec", "spec/mod_spec.lua"], None),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for f in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            let text = if *f == "Makefile" {
+                "test:
+	busted
+"
+            } else {
+                ""
+            };
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
+fn detects_nim() {
+    let t = temp("nim");
+    // (files, text of the .nimble file, expected check)
+    let cases: &[(&[&str], &str, Option<&str>)] = &[
+        (&["tests/tcart.nim"], "", Some("nimble test")),
+        (&["tests/test1.nim"], "", Some("nimble test")),
+        (&["tests/unit/tcart.nim"], "", None),
+        (&["tests/helper.nim"], "", None),
+        (&[], "task test, \"Run the tests\":\n  exec \"nim c -r tests/all\"\n", Some("nimble test")),
+        (&[], "task tests, \"Run\":\n  discard\n", None),
+        (&[], "task testAll, \"Run\":\n  discard\n", None),
+        (&[], "# task test,\n", None),
+        (&[], "", None),
+    ];
+    for (i, (files, nimble, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join("pkg.nimble"), format!("version = \"0.1.0\"\n{nimble}")).unwrap();
+        for f in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), "").unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?} {nimble:?}");
+        // A Makefile with a `test` of its own goes first.
+        fs::write(p.join("Makefile"), "test:\n\tnim c -r tests/all\n").unwrap();
+        assert_eq!(check_command(&p).as_deref(), Some("make test"), "{files:?} {nimble:?}");
+    }
+}
+
+#[test]
+fn detects_dune() {
+    let t = temp("dune");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (
+            &[("dune-project", "(lang dune 3.16)\n"), ("test/dune", "(test\n (name test_cart))\n")],
+            Some("dune test"),
+        ),
+        (
+            &[("dune-project", "(lang dune 3.16)\n"), ("test/dune", "(tests (names cart order))\n")],
+            Some("dune test"),
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("lib/dune", "(library\n (name cart)\n (inline_tests))\n"),
+            ],
+            Some("dune test"),
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("lib/dune", "  (library (name cart) (inline_tests (backend ppx_expect)))\n"),
+            ],
+            Some("dune test"),
+        ),
+        (
+            &[("dune-project", "(lang dune 3.16)\n"), ("test/dune", "   (test (name indented))\n")],
+            Some("dune test"),
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("test/dune", "; (test (name ignored))\n(library (name cart))\n"),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("lib/dune", "(library (name cart)) ; (inline_tests)\n"),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("lib/dune", "(library\n (name test_cart)\n (synopsis \"runs (test) quickly\"))\n"),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("lib/dune", "(test_helper\n (name helper))\n(tests_extra (name a))\n(inline_tests_extra)\n"),
+            ],
+            None,
+        ),
+        (&[("dune-project", "(lang dune 3.16)\n")], None),
+        (&[("test/dune", "(test\n (name test_cart))\n")], None),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("test/dune", "(test\n (name test_cart))\n"),
+                ("Makefile", "test:\n\tdune runtest\n"),
+            ],
+            Some("make test"),
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("test/dune", "(test\n (name test_cart))\n"),
+                ("Makefile", "all:\n\tdune build\n"),
+            ],
+            Some("dune test"),
+        ),
+        (
+            &[
+                ("dune-project", "(lang dune 3.16)\n"),
+                ("test/dune", "(test\n (name test_cart))\n"),
+                ("justfile", "test:\n    dune runtest\n"),
+            ],
+            Some("just test"),
+        ),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
+fn detects_perl() {
+    let t = temp("perl");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("cpanfile", ""), ("t/basic.t", "")], Some("prove -lr t")),
+        (&[("Makefile.PL", ""), ("t/basic.t", "")], Some("prove -lr t")),
+        (&[("Build.PL", ""), ("t/basic.t", "")], Some("prove -lr t")),
+        (&[("dist.ini", ""), ("t/basic.t", "")], Some("prove -lr t")),
+        (&[("cpanfile", ""), ("t/unit/basic.t", "")], Some("prove -lr t")),
+        (&[("cpanfile", "")], None),
+        (&[("cpanfile", ""), ("t/helper.pm", "")], None),
+        (&[("cpanfile", ""), ("xt/author.t", "")], None),
+        (&[("t/basic.t", "")], None),
+        (&[("sub/cpanfile", ""), ("t/basic.t", "")], None),
+        (
+            &[
+                ("Makefile.PL", ""),
+                ("t/basic.t", ""),
+                ("Makefile", "test :: $(TEST_TYPE)\n\t$(NOECHO) $(NOOP)\n"),
+            ],
+            Some("make test"),
+        ),
+        (&[("cpanfile", ""), ("t/basic.t", ""), ("Makefile", "test:\n\tprove -lr t\n")], Some("make test")),
+        (&[("Makefile.PL", ""), ("t/basic.t", ""), ("Makefile", "all:\n\ttrue\n")], Some("prove -lr t")),
+        (&[("cpanfile", ""), ("t/basic.t", ""), ("justfile", "test:\n    prove -lr t\n")], Some("just test")),
+        (&[("cpanfile", ""), ("t/basic.t", ""), ("justfile", "build:\n    true\n")], Some("prove -lr t")),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_more_test_tools() {
     let t = temp("tools");
     // Each case: files that are not enough, then the one that is.
@@ -592,6 +1027,90 @@ fn detects_more_test_tools() {
 }
 
 #[test]
+fn detects_deno_test_task_beside_object_tasks_and_comments() {
+    let t = temp("deno-tasks");
+    let check = |name: &str, file: &str, body: &str, with_test_file: bool| {
+        let p = t.join(name);
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join(file), body).unwrap();
+        if with_test_file {
+            fs::write(p.join("a_test.ts"), "").unwrap();
+        }
+        check_command(&p)
+    };
+
+    // Object task before `test` must not hide it.
+    assert_eq!(
+        check(
+            "object-before",
+            "deno.json",
+            r#"{"tasks": {"build": {"command": "x"}, "test": "deno test -A"}}"#,
+            true
+        )
+        .as_deref(),
+        Some("deno task test")
+    );
+    assert_eq!(
+        check(
+            "object-before-no-file",
+            "deno.json",
+            r#"{"tasks": {"build": {"command": "x"}, "test": {"command": "deno test -A"}}}"#,
+            false,
+        )
+        .as_deref(),
+        Some("deno task test")
+    );
+
+    // `"test"` inside another task's dependencies is not a `test` task.
+    assert_eq!(
+        check(
+            "dep-named-test",
+            "deno.json",
+            r#"{"tasks": {"build": {"command": "x", "dependencies": ["test"]}}}"#,
+            false,
+        ),
+        None
+    );
+    assert_eq!(
+        check(
+            "dep-named-test-fallback",
+            "deno.json",
+            r#"{"tasks": {"build": {"command": "x", "dependencies": ["test"]}}}"#,
+            true,
+        )
+        .as_deref(),
+        Some("deno test")
+    );
+
+    // Comments, trailing commas, and strings holding braces or `//`.
+    let jsonc = r#"{
+        // top-level comment
+        "tasks": {
+            "build": {
+                "command": "echo ${X} && curl https://example.com /* keep */",
+                "description": "escaped \"quote\" and comma,}",
+            },
+            /* block comment */
+            "test": "deno test -A",
+        },
+    }"#;
+    assert_eq!(check("jsonc-complex", "deno.jsonc", jsonc, false).as_deref(), Some("deno task test"));
+
+    // Commented-out `"test"` task must not count.
+    let commented = r#"{
+        "tasks": {
+            // "test": "deno test -A",
+            /* "test": "deno test -A", */
+            "build": "deno check main.ts"
+        }
+    }"#;
+    assert_eq!(check("commented-out", "deno.jsonc", commented, false), None);
+
+    // `"test:unit"` is another task, not `"test"`.
+    assert_eq!(check("other-name", "deno.json", r#"{"tasks": {"test:unit": "deno test"}}"#, false), None);
+}
+
+#[test]
 fn falls_back_to_a_build() {
     let t = temp("build");
     let p = t.join("p");
@@ -624,6 +1143,26 @@ fn falls_back_to_a_build() {
     fs::remove_file(p.join("Cargo.toml")).unwrap();
     fs::remove_file(p.join("go.mod")).unwrap();
     assert_eq!(check_command(&p).unwrap(), "bun run test");
+}
+
+#[test]
+fn falls_back_to_just_build() {
+    let t = temp("just-build");
+    let p = t.join("p");
+    fs::write(p.join("justfile"), "build := \"x\"\nbuild target:\n\techo {{target}}\n").unwrap();
+    assert_eq!(build_command(&p), None);
+    assert_eq!(check_command(&p), None);
+
+    fs::write(p.join("Makefile"), "build:\n\techo make\n").unwrap();
+    assert_eq!(build_command(&p).as_deref(), Some("make build"));
+
+    fs::write(p.join("justfile"), "check:\n\tcargo check\n").unwrap();
+    assert_eq!(build_command(&p).as_deref(), Some("just check"));
+    assert_eq!(check_command(&p), None);
+
+    fs::write(p.join("justfile"), "check:\n\techo check\nbuild:\n\techo build\n").unwrap();
+    assert_eq!(build_command(&p).as_deref(), Some("just build"));
+    assert_eq!(check_command(&p), None);
 }
 
 #[test]
@@ -693,4 +1232,21 @@ fn starts_wrappers_that_are_not_executable_with_sh() {
             assert_eq!(check_command(&p).as_deref(), Some(want.as_str()), "{wrapper} {mode:o}");
         }
     }
+}
+
+#[test]
+fn tells_projects_from_folders_that_hold_them() {
+    let t = temp("holds");
+    let p = t.join("p");
+    fs::create_dir_all(p.join("apps/api/tests/unit")).unwrap();
+    fs::write(p.join("apps/api/tests/unit/test_a.py"), "def test_a():\n    pass\n").unwrap();
+    // One plain project, and pytest runs all of it from the top.
+    let deep = |d: &str| (is_loose(&p.join(d)), is_project(&p.join(d)));
+    assert_eq!((deep(""), deep("apps"), deep("apps/api")), ((true, false), (true, false), (true, false)));
+    fs::write(p.join("apps/api/requirements.txt"), "pytest\n").unwrap();
+    assert_eq!((deep(""), deep("apps"), deep("apps/api")), ((true, false), (true, false), (false, true)));
+    // A folder of tests inside of a project is none itself.
+    assert_eq!(deep("apps/api/tests/unit"), (false, false));
+    fs::write(p.join("pyproject.toml"), "[project]\nname = \"a\"\n").unwrap();
+    assert_eq!(deep(""), (false, true));
 }

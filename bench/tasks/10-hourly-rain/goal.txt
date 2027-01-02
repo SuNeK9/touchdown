@@ -1,0 +1,3 @@
+Fix daily_totals(readings) in rain.py without changing the tests. Its input is a possibly one-shot iterable of (station name, end, amount) tuples in any order. Each end is an aware datetime on a whole UTC hour, possibly written with another offset. Each amount is a nonnegative integer in tenths of a millimetre for the hour ending at that instant.
+
+Return a dict mapping (station name, UTC date object) to the sum for each complete day. Assign an hour to its start date in UTC, so a day needs the 24 hours ending at 01:00 through the following 00:00 UTC. For one station and end instant, count repeated equal amounts once. If amounts disagree, omit that station's entire day. Omit incomplete days. Keep complete dry days with total zero.

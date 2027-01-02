@@ -1,0 +1,1 @@
+goal_counts(events) uses arrival order even when replay events arrive out of frame order. Return (total goals, goals strictly before the first substitute action in their own run and shift). A goal in the same frame as the action is never early. If the substitute never acts in a shift, all its goals count in both numbers. Support one-shot iterators. Do not change the tests.

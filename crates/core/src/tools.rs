@@ -1,6 +1,6 @@
 //! The tools a model can call. The list is fixed for a whole session so it can be cached.
 
-use crate::agent::Lead;
+use crate::agent::{Lead, READ_OUTSIDE};
 use crate::checkpoint::Checkpoints;
 use crate::config::Mode;
 use crate::diff::{DiffLine, counts, diff};
@@ -18,7 +18,7 @@ use crate::sandbox::{self, Limits};
 use crate::skills::Skill;
 use crate::text::{middle_cut, one_line, some};
 use crate::ui::{Answer, Change, Event, Question, Ui};
-use crate::{Result, fetch, mcp, parallel, plugins, prompt, shell};
+use crate::{Result, fetch, folders, mcp, parallel, plugins, prompt, shell};
 use ignore::{DirEntry, WalkState};
 use regex::RegexBuilder;
 use serde_json::{Value, json};
@@ -104,7 +104,7 @@ pub struct Tools {
     /// The model ran the check itself and it passed.
     pub self_checked: AtomicBool,
     /// The tests that failed for these files, by their id in the undo store.
-    runs: Mutex<HashMap<String, Vec<String>>>,
+    runs: Mutex<HashMap<String, Checked>>,
     /// Tests that failed twice in this turn, so a third look is a waste of time.
     pub confirmed: Mutex<HashSet<String>>,
     pub refused: AtomicU32,
@@ -140,10 +140,15 @@ pub struct Tools {
     pub(crate) for_ref: bool,
     /// Commands can run in a sandbox.
     pub(crate) boxed: bool,
-    /// The user's answer to running the check without one.
-    pub(crate) open_check: Mutex<Option<bool>>,
-    /// The conversation contains text from web pages or tool servers.
-    pub outside: AtomicBool,
+    /// The user's answers to running a check without one: that of the project under an empty name, and the own
+    /// checks of projects in it, each by its line.
+    pub(crate) open_check: Mutex<HashMap<String, bool>>,
+    /// While the own check of a project runs: its last result. That is nothing for the next start.
+    own_result: Mutex<Option<Checked>>,
+    pub(crate) projects: Mutex<folders::Projects>,
+    /// The conversation contains text from web pages or tool servers. Shared with helpers: a task can repeat it,
+    /// and what a helper read comes back with its answer.
+    pub outside: Arc<AtomicBool>,
     /// Where programs can stay after the command. `None` where nobody would see them.
     pub programs: Option<Arc<Programs>>,
     pub(crate) next_id: AtomicU64,
@@ -409,7 +414,7 @@ pub struct Setup {
     pub rules: Rules,
     pub base: PathBuf,
     pub boxed: bool,
-    pub outside: bool,
+    pub outside: Arc<AtomicBool>,
     pub programs: Option<Arc<Programs>>,
 }
 
@@ -435,7 +440,7 @@ impl Tools {
         let locked = protected.list(&s.rules.protect, s.brain.map().paths());
         let last = Checked::load(s.brain.dir());
         let whole = last.as_ref().map_or(0.0, |c| c.seconds);
-        let runs = last.and_then(|c| Some((c.tree?, c.failed))).into_iter().collect();
+        let runs = last.and_then(|c| Some((c.tree.clone()?, c))).into_iter().collect();
         Ok(Tools {
             specs: specs(
                 s.media,
@@ -489,7 +494,9 @@ impl Tools {
             for_ref: false,
             boxed: s.boxed,
             open_check: Default::default(),
-            outside: s.outside.into(),
+            own_result: Default::default(),
+            projects: Default::default(),
+            outside: s.outside,
             programs: s.programs,
             next_id: AtomicU64::new(1),
         })
@@ -868,6 +875,23 @@ impl Tools {
         if here.join("SKILL.md").is_file() || source.starts_with('.') {
             source = here.to_string_lossy().into_owned();
         }
+        // An address that the model made up can carry data out, so it is looked at before the download.
+        if fetch::address(&source)?.is_some() {
+            let key = format!("skill {source}");
+            if !has_whole(&self.request.lock().unwrap(), &source) {
+                match self.mode() {
+                    Mode::Ask => self.ask("Download this skill?", &source, "", Some(key.clone()))?,
+                    _ => self.judge(
+                        &format!("download the skill {source} to look at it"),
+                        "the address goes out to the internet",
+                        Some(key.clone()),
+                    )?,
+                }
+            }
+            // Once it was out, the same address again tells nobody more. The user often picks from the list in
+            // a later message.
+            self.always.lock().unwrap().insert(key);
+        }
         let found = fetch::fetch(home, &source, &names, &self.cancel)?;
         if !found.exact {
             let list: Vec<String> =
@@ -1110,6 +1134,8 @@ impl Tools {
         drop(wrote);
         if !is_prose(full) {
             self.unchecked.store(true, Ordering::Relaxed);
+            // Git may ignore it, and then nothing else sees it.
+            self.projects.lock().unwrap().changed([self.shown(full)].into_iter());
         }
         Ok(())
     }
@@ -1423,8 +1449,12 @@ impl Tools {
         }
         if safety::writes_files(line) {
             self.unchecked.store(true, Ordering::Relaxed);
+            self.projects.lock().unwrap().go = true;
         }
-        let whole = self.check.as_deref().is_some_and(|c| crate::results::same(c, line, &self.root));
+        let closed = self.cargo_closed(how.boxed, &o);
+        let started = !closed && self.unfetched(how, &o).is_none();
+        let whole =
+            started && self.check.as_deref().is_some_and(|c| crate::results::same(c, line, &self.root));
         if o.code.is_some() && whole {
             let seconds = o.took.as_secs_f64();
             self.checked(Checked { seconds, ..self.results(o.code == Some(0), &o) });
@@ -1459,6 +1489,11 @@ impl Tools {
             text += "\n(Git's settings are read-only here, so what git wanted to note there, such as the upstream of a branch, is not saved. The rest may have worked: look with git status. If the setting matters, set it with a `git config` command of its own; the user is then asked.)";
         } else if how.boxed && !how.git && o.code != Some(0) && git_locked(&text) {
             text += "\n(The project's .git folder is read-only for this call, because it runs more than git. Run the git commands in a call of their own. What stood before them in this line may have run already, so do not repeat it.)";
+        } else if closed {
+            text += &format!(
+                "\n({} What stood before Cargo in this line may have run already, so do not repeat it: run only the part that failed. If a package has to be downloaded, set network to true.)",
+                crate::cargo::CLOSED
+            );
         } else if let Some(why) = crate::caches::refused(&text).filter(|_| how.boxed && o.code != Some(0)) {
             text += &format!("\n{why}");
         } else if how.boxed && !how.network && o.code != Some(0) && no_internet(&text) {
@@ -1611,6 +1646,9 @@ impl Tools {
         if how.boxed {
             crate::apps::own_npx(self.router.home(), &mut cmd);
         }
+        if how.boxed && !how.network {
+            cmd.envs(crate::results::unfetched::NO_RETRY);
+        }
         if how.boxed && !how.git {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }
@@ -1619,6 +1657,21 @@ impl Tools {
             cmd.env("SPAWN_WRAP_SHIM_ROOT", "/tmp");
         }
         Ok(cmd)
+    }
+
+    /// Whether the sandbox kept Cargo from getting packages, and nothing else went wrong.
+    fn cargo_closed(&self, boxed: bool, o: &shell::Output) -> bool {
+        let text = shell::plain(o.whole.as_ref().unwrap_or(&o.text));
+        boxed
+            && o.code.is_some_and(|c| c != 0)
+            && !crate::referee::says_fail(&text)
+            && crate::cargo::refused(&text, &self.root)
+    }
+
+    /// Whether it did not even start, because packages are missing and the sandbox has no internet.
+    fn unfetched(&self, how: How, o: &shell::Output) -> Option<crate::results::unfetched::Unfetched> {
+        let text = shell::plain(o.whole.as_ref().unwrap_or(&o.text));
+        crate::results::unfetched::read(o.code, &text).filter(|_| how.boxed && !how.network)
     }
 
     fn watch(&self, id: u64, cmd: Command, most: Duration) -> Result<shell::Output> {
@@ -1665,6 +1718,10 @@ impl Tools {
 
     /// Reports a finished run of the project's check, and keeps it for the next start.
     fn checked(&self, mut c: Checked) {
+        if let Some(own) = &mut *self.own_result.lock().unwrap() {
+            *own = c;
+            return;
+        }
         {
             let mut whole = self.whole.lock().unwrap();
             c.seconds = if c.seconds > 0.0 { c.seconds } else { *whole };
@@ -1673,7 +1730,7 @@ impl Tools {
         if !c.failed.is_empty() {
             c.tree = self.undo.as_ref().and_then(|u| u.save().ok());
             if let Some(tree) = &c.tree {
-                self.runs.lock().unwrap().insert(tree.clone(), c.failed.clone());
+                self.runs.lock().unwrap().insert(tree.clone(), c.clone());
             }
         }
         let _ = c.save(self.brain.lock().unwrap().dir());
@@ -1683,7 +1740,7 @@ impl Tools {
 
     fn results(&self, ok: bool, o: &shell::Output) -> Checked {
         let text = shell::plain(o.whole.as_ref().unwrap_or(&o.text));
-        let mut c = crate::results::read(ok, &text);
+        let mut c = crate::results::read(ok, &crate::results::without_root(&text, &self.root));
         c.cut = o.whole.is_none();
         c.extras = crate::results::extras::read(&text);
         if self.apart {
@@ -1705,12 +1762,18 @@ impl Tools {
         {
             *name = self.redactor.clean(name);
         }
+        let which = std::mem::take(&mut *c.which).into_iter();
+        *c.which = which.map(|(name, said)| (self.redactor.clean(&name), said)).collect();
         c
     }
 
-    /// Which tests failed when exactly these files were tested, if that ever happened.
-    pub fn failed_with(&self, tree: &str) -> Vec<String> {
-        self.runs.lock().unwrap().get(tree).cloned().unwrap_or_default()
+    /// Which of these tests, which failed in the last check, surely failed as well when exactly the files of
+    /// `tree` were tested.
+    pub fn failed_with(&self, tree: &str, failed: &[String]) -> Vec<String> {
+        let (runs, last) = (self.runs.lock().unwrap(), self.last_check.lock().unwrap());
+        let Some((old, now)) = runs.get(tree).zip(last.as_ref()) else { return vec![] };
+        let is = |f: &&String| old.failed.contains(f) && now.same_test(old, f);
+        failed.iter().filter(is).cloned().collect()
     }
 
     /// Runs the project's own check. A test that fails is tried again before anybody is told, because
@@ -1722,7 +1785,7 @@ impl Tools {
     /// The same, but with `near` a new failure in the closest tests is reported before the rest has run.
     pub(crate) fn check_from(&self, near: bool) -> Option<Check> {
         let line = self.check.as_deref()?;
-        if !self.boxed && !self.may_run_open(line) {
+        if !self.boxed && !self.may_run_open(line, false) {
             self.ui.event(Event::Notice(format!(
                 "Not tested: this computer has no sandbox, and you have not allowed `{}` to run without one. `{} trust` allows it.",
                 self.redactor.clean(line),
@@ -1730,6 +1793,26 @@ impl Tools {
             )));
             return None;
         }
+        Some(self.check_line(line, near))
+    }
+
+    /// The own check of a project in this repository, and whether it passed without a test. `None` when the user
+    /// does not let it run.
+    pub(crate) fn check_own(&self, line: &str) -> Option<(Check, bool)> {
+        if !self.boxed && !self.may_run_open(line, true) {
+            return None;
+        }
+        // Nothing of this counts for the check of the whole repository.
+        let known = std::mem::take(&mut *self.confirmed.lock().unwrap());
+        *self.own_result.lock().unwrap() = Some(Checked::default());
+        let check = self.check_line(line, false);
+        let own = self.own_result.lock().unwrap().take();
+        *self.confirmed.lock().unwrap() = known;
+        let empty = own.is_some_and(|c| c.ok && c.passed == Some(0));
+        Some((check, empty))
+    }
+
+    fn check_line(&self, line: &str, near: bool) -> Check {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let title = format!("Check {line}");
         self.ui.event(Event::ToolStart { id, title: title.clone(), name: "check".into(), path: None });
@@ -1743,7 +1826,7 @@ impl Tools {
         });
         let (done, summary) = match found {
             Ok(r) => r,
-            Err(e) => (Check { text: e.clone(), ..Check::default() }, e),
+            Err(e) => (Check { killed: true, text: e.clone(), ..Check::default() }, e),
         };
         {
             let mut t = self.tally.lock().unwrap();
@@ -1760,7 +1843,7 @@ impl Tools {
         let text = middle_cut(&self.redactor.clean(&text), 12_000);
         let output = text.clone();
         self.ui.event(Event::ToolEnd { id, title, ok: done.ok, summary, diff: vec![], output, change: None });
-        Some(Check { text, hint: self.redactor.clean(&hint), ..done })
+        Check { text, hint: self.redactor.clean(&hint), ..done }
     }
 
     /// Pytest is not installed. What `unittest` can run may still show what broke, but never that all is well.
@@ -1793,20 +1876,25 @@ impl Tools {
     }
 
     /// The tests may be written by the model, and without a sandbox nothing holds them back. A second
-    /// model would only see the name of the test command, so the user decides, once for each project.
-    fn may_run_open(&self, line: &str) -> bool {
+    /// model would only see the name of the test command, so the user decides, once for each project. `own` is
+    /// for the check of one of several projects, where the answer is for this line only.
+    fn may_run_open(&self, line: &str, own: bool) -> bool {
         let trust = crate::trust::Trust(self.router.home());
-        let (name, print) = (crate::trust::open_check(&self.base), crate::trust::fingerprint_text(line));
-        let mut answer = self.open_check.lock().unwrap();
+        let (name, print) = match own {
+            true => (crate::trust::open_own_check(&self.base, line), crate::trust::fingerprint_text(line)),
+            false => (crate::trust::open_check(&self.base), crate::trust::fingerprint_text(line)),
+        };
+        let mut answers = self.open_check.lock().unwrap();
         if trust.has(&name, &print) {
             return true;
         }
-        *answer.get_or_insert_with(|| {
+        *answers.entry(if own { line.into() } else { String::new() }).or_insert_with(|| {
+            let (this, each) = if own { ("this", "command") } else { ("the", "project") };
             let why = format!(
-                "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. You are asked once for this project. {}",
+                "This computer has no sandbox, so nothing contains these tests, and the agent may have written some of them. They run with your rights but without your secret keys. You are asked once for this {each}. {}",
                 crate::sandbox::advice()
             );
-            let yes = self.ask("Run the check without a sandbox?", line, &why, None).is_ok();
+            let yes = self.ask(&format!("Run {this} check without a sandbox?"), line, &why, None).is_ok();
             if yes {
                 let _ = trust.set(&name, Some(&print));
             }
@@ -1834,10 +1922,8 @@ impl Tools {
 
     fn check_twice(&self, id: u64, line: &str, near: bool, hint: &mut String) -> Result<(Check, String)> {
         let minutes = self.router.config.read().unwrap().check_minutes.clamp(0.01, 24.0 * 60.0);
-        let run = |line: &str| {
-            let how = How { boxed: self.boxed, ..How::default() };
-            self.execute(id, line, how, (minutes * 60.0).ceil() as u64, None)
-        };
+        let how = How { boxed: self.boxed, ..How::default() };
+        let run = |line: &str| self.execute(id, line, how, (minutes * 60.0).ceil() as u64, None);
         let mut took = Duration::ZERO;
         let secs = |d: Duration| format!("{:.1}s", d.as_secs_f64());
         let real = |c: Checked, text: String, took: Duration| {
@@ -1885,6 +1971,27 @@ impl Tools {
             let words = format!("not finished after {minutes} min");
             return Ok((Check { timed_out: true, text, ..Check::default() }, words));
         }
+        if self.cargo_closed(self.boxed, &first) {
+            let words = "not tested: Cargo needs more packages";
+            return Ok((Check { closed: true, text, ..Check::default() }, words.into()));
+        }
+        let mut unfetched = self.unfetched(how, &first);
+        // An earlier part may have run. One more run shows whether it ended well and who had the last word.
+        let mark = format!("touchdown-part-{}", crate::agent::random_name());
+        let said = |o: &shell::Output| shell::plain(o.whole.as_ref().unwrap_or(&o.text));
+        let marked = (unfetched.is_none() && how.boxed && !how.network).then_some(&first);
+        let marked =
+            marked.and_then(|o| crate::results::unfetched::with_marks(line, &mark, o.code, &said(o)));
+        if let Some(l) = marked {
+            again("Looking at each part of the check");
+            let o = run(&l)?;
+            took += o.took;
+            unfetched = crate::results::unfetched::read_after(&mark, o.code, &said(&o));
+        }
+        if let Some(u) = unfetched {
+            let words = "not tested: packages are missing, and there is no internet";
+            return Ok((Check { unfetched: Some(u), text, ..Check::default() }, words.into()));
+        }
         let ok = first.code == Some(0);
         let mut c = Checked { seconds: first.took.as_secs_f64(), ..self.results(ok, &first) };
         if ok {
@@ -1894,7 +2001,7 @@ impl Tools {
         // Killed or ended from outside, often because memory ran out. Shells, and bubblewrap on Linux, say
         // that with 128 plus the number of the signal.
         if first.code.is_none() || matches!(first.code, Some(137 | 143)) && c.failed.is_empty() {
-            return Ok((Check { text, ..Check::default() }, "stopped".into()));
+            return Ok((Check { killed: true, text, ..Check::default() }, "stopped".into()));
         }
         // What a shell says when it does not find a program.
         if first.code == Some(127) && c.failed.is_empty() {
@@ -1965,6 +2072,7 @@ impl Tools {
             trusted: crate::trust::extras_of(&self.root, &self.base)
                 .is_none_or(|x| trust.has(&x.name, &x.print)),
             choice: self.choice.lock().unwrap().clone(),
+            outside: self.outside.clone(),
         }
     }
 
@@ -1994,6 +2102,9 @@ impl Tools {
     }
 
     fn start_agents(&self, id: u64, a: &Value) -> Result<Out> {
+        if self.mode() == Mode::Plan {
+            return Err("Plan mode is on: no agents may be started. Describe the plan instead.".into());
+        }
         let list = entries(a);
         let word = |v: &Value, k: &str| v[k].as_str().unwrap_or("").trim().to_string();
         let mut goals: Vec<parallel::Goal> = vec![];
@@ -2036,6 +2147,10 @@ impl Tools {
             },
         })?;
         let mut text = String::new();
+        if self.outside.load(Ordering::Relaxed) {
+            // For a new start: the steps of the helpers are not in this conversation.
+            text += READ_OUTSIDE;
+        }
         for (g, p) in goals.iter().zip(&r.pieces) {
             text += &format!("## {}: {}\n{}\n\n", g.name, p.words().1, middle_cut(&p.said, 3000));
         }
@@ -2305,6 +2420,18 @@ fn small_answer(router: &Router, cancel: &Cancel, system: &str, ask: String) -> 
     let reply = router.complete(&t, &req, cancel, &mut |_| {}).ok()?;
     let text = reply.text();
     serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()
+}
+
+/// Whether the text has this address as a whole, and not only as a part of a longer one.
+fn has_whole(text: &str, address: &str) -> bool {
+    let part = |c: &char| c.is_alphanumeric() || "/~._-\\".contains(*c);
+    text.match_indices(address).any(|(i, _)| {
+        let after = &text[i + address.len()..];
+        // The end of a sentence.
+        let after = after.strip_prefix('.').unwrap_or(after);
+        !text[..i].chars().next_back().is_some_and(|c| part(&c))
+            && !after.chars().next().is_some_and(|c| part(&c))
+    })
 }
 
 /// The user started this skill, with `/name` or in the words that stand for it.

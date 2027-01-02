@@ -189,15 +189,49 @@ fn last(began: &Began, claims: &[Claim]) -> u64 {
 }
 
 /// Whether the program with this number is still there. If nobody can say, it is.
-fn runs(pid: &str) -> bool {
+pub(crate) fn runs(pid: &str) -> bool {
     #[cfg(unix)]
-    if let Ok(p) = pid.parse::<i32>() {
-        let gone = unsafe { libc::kill(p, 0) } != 0
-            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-        return !gone;
+    if let Some(p) = pid.parse::<i32>().ok().filter(|p| *p > 0) {
+        if unsafe { libc::kill(p, 0) } == 0 {
+            return !ended(p);
+        }
+        return std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
     }
     let _ = pid;
     true
+}
+
+/// Whether it has surely ended and is only listed, because nobody has asked how it ended. In a container
+/// without `--init` that can stay so for good.
+#[cfg(unix)]
+fn ended(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        fs::read(format!("/proc/{pid}/stat")).is_ok_and(|s| says_ended(&s))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut i: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = size_of_val(&i) as i32;
+        // The 1 asks for those that ended too.
+        let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 1, (&raw mut i).cast(), size) };
+        got == size && i.pbi_status == libc::SZOMB
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Reads `number (name) state ...` of Linux. The name can hold anything, and after it come only numbers. The
+/// first thread alone can end too, and then the program goes on with the others.
+#[cfg(any(target_os = "linux", test))]
+fn says_ended(stat: &[u8]) -> bool {
+    let Some(name) = stat.iter().rposition(|b| *b == b')') else { return false };
+    let rest = String::from_utf8_lossy(&stat[name + 1..]);
+    let all: Vec<&str> = rest.split_whitespace().collect();
+    all.first() == Some(&"Z") && all.get(17).is_some_and(|threads| ["0", "1"].contains(threads))
 }
 
 impl Checkpoints {
@@ -788,6 +822,47 @@ mod tests {
     impl Drop for Temp {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// In a container without a first process that collects them, one that was killed stays on the list.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_ended_but_is_still_listed_is_gone() {
+        let mut c = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = c.id().to_string();
+        assert!(runs(&pid) && runs(&std::process::id().to_string()));
+        // Another user's, whose state may be hidden, and what is no number of one program.
+        assert!(["1", "0", "-1", "", "x"].into_iter().all(runs));
+        unsafe { libc::kill(c.id() as i32, libc::SIGKILL) };
+        // Nobody waits for it, so its number stays taken.
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while runs(&pid) {
+            assert!(std::time::Instant::now() < end, "it ended, and counts as running");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(unsafe { libc::kill(c.id() as i32, 0) }, 0, "it is still listed");
+        c.wait().unwrap();
+        assert!(!runs(&pid));
+    }
+
+    #[test]
+    fn only_a_sure_state_says_that_a_program_ended() {
+        let line = |name: &str, state: &str, threads: u32| {
+            format!("71 ({name}) {state} 1 71 71 0 -1 4228108 113 0 0 0 0 0 0 0 20 0 {threads} 0 5126 0 0\n")
+        };
+        for name in ["sleep", "a) S 1", "tmux: (x)", ""] {
+            assert!(says_ended(line(name, "Z", 1).as_bytes()), "{name}");
+        }
+        for name in ["sleep", "a) Z 1", "(Z)", ") Z 1 1 1 1"] {
+            for state in ["S", "R", "D", "T", "I"] {
+                assert!(!says_ended(line(name, state, 1).as_bytes()), "{name} {state}");
+            }
+        }
+        // Its first thread ended, and others go on.
+        assert!(!says_ended(line("x", "Z", 3).as_bytes()));
+        for odd in [&b""[..], b"71", b"71 (x", b"71 (x)", b"71 (x) Z", b"71 (x) Z 1 71", b"\xff\xfe) \xff"] {
+            assert!(!says_ended(odd), "{odd:?}");
         }
     }
 

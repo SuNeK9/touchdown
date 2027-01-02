@@ -18,16 +18,30 @@ pub struct Limits {
     /// Readable although it lies in a private folder.
     pub open: Vec<PathBuf>,
     pub network: bool,
+    /// The user's agent for SSH answers, so that git can sign with it.
+    pub sign: bool,
 }
 
 /// Doors to programs outside the sandbox that would do anything they are asked: container services,
 /// and on Linux the user's own session.
 const DOORS: &[&str] =
     &["/var/run/docker.sock", "/run/docker.sock", "/run/podman", "/run/containerd", "/run/user", "/run/dbus"];
+/// The same in the home folder, where the whole folder is not closed.
+const HOME_DOORS: &[&str] = &[
+    ".1password/agent.sock",
+    ".bitwarden-ssh-agent.sock",
+    ".colima/default/docker.sock",
+    ".colima/docker.sock",
+    ".orbstack/run/docker.sock",
+    ".rd/docker.sock",
+];
+/// All that a command with internet needs besides temporary folders and the project on a Mac: finding
+/// addresses, and the builder of Nix.
+const MAC_SERVICES: &[&str] = &["/private/var/run/mDNSResponder", "/nix/var/nix/daemon-socket/socket"];
 
 /// Places in the home folder that hold keys, passwords or browser data. Closed in the sandbox and for the
 /// tools that open files.
-pub(crate) const SECRET_FOLDERS: &[&str] = &[
+const SECRET_FOLDERS: &[&str] = &[
     ".ssh",
     ".aws",
     ".gnupg",
@@ -45,13 +59,61 @@ pub(crate) const SECRET_FOLDERS: &[&str] = &[
     ".pypirc",
     ".git-credentials",
     ".password-store",
+    // Sign-ins for packages and code. Only files that no normal install has to read.
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".gem/credentials",
+    ".local/share/gem/credentials",
+    ".m2/settings-security.xml",
+    ".terraform.d/credentials.tfrc.json",
+    ".config/hub",
+    ".config/glab-cli",
+    "Library/Application Support/glab-cli",
     "Library/Keychains",
     "Library/Cookies",
+];
+/// Where browsers keep sign-ins to websites. Closed in the same way.
+const BROWSERS: &[&str] = &[
     "Library/Application Support/Google",
+    "Library/Application Support/Chromium",
     "Library/Application Support/Firefox",
     "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/Microsoft Edge Beta",
+    "Library/Application Support/Microsoft Edge Dev",
+    "Library/Application Support/Microsoft Edge Canary",
+    "Library/Application Support/Arc",
+    "Library/Application Support/Vivaldi",
+    "Library/Application Support/com.operasoftware.Opera",
+    "Library/Application Support/com.operasoftware.OperaGX",
+    "Library/Safari",
+    "Library/Containers/com.apple.Safari",
     ".mozilla",
+    ".config/mozilla",
     ".config/google-chrome",
+    ".config/google-chrome-beta",
+    ".config/google-chrome-unstable",
+    ".config/google-chrome-canary",
+    ".config/chromium",
+    ".config/BraveSoftware",
+    ".config/microsoft-edge",
+    ".config/microsoft-edge-beta",
+    ".config/microsoft-edge-dev",
+    ".config/vivaldi",
+    ".config/vivaldi-snapshot",
+    ".config/opera",
+    ".var/app/com.google.Chrome",
+    ".var/app/org.chromium.Chromium",
+    ".var/app/org.mozilla.firefox",
+    ".var/app/com.brave.Browser",
+    ".var/app/com.microsoft.Edge",
+    ".var/app/com.vivaldi.Vivaldi",
+    ".var/app/com.opera.Opera",
+    "snap/chromium",
+    "snap/firefox",
+    "snap/brave",
+    "snap/vivaldi",
+    "snap/opera",
 ];
 const TOOLCHAINS: &[&str] = &[
     ".cargo",
@@ -118,7 +180,10 @@ impl Limits {
         // Programs in there run outside the sandbox. The settings folder can be in a place that is writable.
         protect.push(own.path(crate::apps::FOLDER));
         protect.extend(crate::caches::no_sign_in());
-        Limits { write, protect, hide, read_only_these: None, open: opened(&own), network }
+        protect.extend(crate::cargo::inside(&write));
+        // Signing needs no internet, and without it a hook of git cannot sign in anywhere with the agent.
+        let sign = may && !network;
+        Limits { write, protect, hide, read_only_these: None, open: opened(&own), network, sign }
     }
 }
 
@@ -150,17 +215,79 @@ fn bare(link: &Path, own: &Path) -> Option<PathBuf> {
     .then_some(git)
 }
 
+/// The private places in the home folder, also those of browsers.
+pub(crate) fn private_places() -> impl Iterator<Item = &'static str> {
+    SECRET_FOLDERS.iter().chain(BROWSERS).copied()
+}
+
+/// Sockets of programs outside the sandbox that would act for the user: agents that sign in with SSH,
+/// terminals such as tmux, editors. Temporary folders are writable, so on a Mac they would be reached there.
+/// A socket that was there before our first command is not one that a test made. Of what comes later, only
+/// those are known that the environment or their usual place tells.
+fn sockets(l: &Limits) -> Vec<PathBuf> {
+    static BEFORE: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    let mut temps = vec![real(Path::new("/tmp")), real(&std::env::temp_dir())];
+    temps.dedup();
+    let before = BEFORE.get_or_init(|| sockets_in(&temps));
+    // The project's own, unless the project is where everybody's are.
+    let root = l.write.first().map(|r| real(r)).filter(|r| !temps.iter().any(|t| t.starts_with(r)));
+    let mut all: Vec<PathBuf> =
+        before.iter().filter(|p| root.as_ref().is_none_or(|r| !p.starts_with(r))).cloned().collect();
+    let user = unsafe { libc::getuid() };
+    all.extend(temps.iter().map(|t| t.join(format!("tmux-{user}/default"))));
+    let named =
+        |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute()).map(|p| real(&p));
+    // `/tmp/tmux-501/default,1234,0`
+    all.extend(named("TMUX").and_then(|p| Some(PathBuf::from(p.to_str()?.split(',').next()?))));
+    all.extend(HOME_DOORS.iter().map(|d| real(&user_home().join(d))));
+    let agent = named("SSH_AUTH_SOCK");
+    all.retain(|p| !l.sign || Some(p) != agent.as_ref());
+    all.extend(agent.filter(|_| !l.sign));
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// The sockets in these folders and two levels of folders below, the upper ones first. Databases are left out:
+/// tests use them, and their usual place is a temporary folder.
+fn sockets_in(folders: &[PathBuf]) -> Vec<PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
+    let database = |n: &str| {
+        n.starts_with(".s.PGSQL.")
+            || n.ends_with(".sock")
+                && ["mysql", "mariadb", "redis", "mongodb"].iter().any(|d| n.starts_with(d))
+    };
+    let (mut out, mut look) = (vec![], folders.to_vec());
+    // Some temporary folders are huge, and the first command should not wait for that.
+    let mut left = 50_000;
+    for _ in 0..3 {
+        for dir in std::mem::take(&mut look) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten().take(left) {
+                left -= 1;
+                match e.file_type() {
+                    Ok(t) if t.is_dir() => look.push(e.path()),
+                    Ok(t) if t.is_socket() && !database(&e.file_name().to_string_lossy()) => {
+                        out.push(e.path())
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Where the private folders really are, and the files that they link to. Many people keep their settings
 /// somewhere else and only link to them.
 pub(crate) fn secret_folders(home: &Path) -> Vec<PathBuf> {
     let home = real(home);
-    let mut all: Vec<PathBuf> = SECRET_FOLDERS.iter().map(|f| real(&home.join(f))).collect();
-    for (i, f) in SECRET_FOLDERS.iter().enumerate() {
+    let mut all: Vec<PathBuf> = private_places().map(|f| real(&home.join(f))).collect();
+    for (i, f) in private_places().enumerate() {
         // Browsers keep thousands of files, and nobody links to single ones.
-        let browser = ["Library/", ".mozilla", ".config/google-chrome"].iter().any(|b| f.starts_with(b));
+        let browser = f.starts_with("Library/") || BROWSERS.contains(&f);
         linked_files(&all[i].clone(), if browser { 1 } else { 3 }, &mut all);
     }
-    all.extend(crate::caches::sign_in().iter().map(|p| real(p)));
+    all.extend(crate::caches::sign_in().iter().chain(&crate::cargo::sign_in()).map(|p| real(p)));
     // A link to the home folder or above would close everything.
     all.retain(|p| !home.starts_with(p));
     all
@@ -271,6 +398,12 @@ pub fn wrap(argv: &[String], limits: &Limits) -> Option<Command> {
 /// `secret` are the private folders. What `limits` opens in them is readable, but not what it hides.
 fn wrap_with(argv: &[String], limits: &Limits, secret: &[PathBuf]) -> Option<Command> {
     crate::caches::prepare(&limits.write);
+    let boxed = limits.write.first().filter(|_| limits.write.contains(&crate::caches::own()));
+    let cargo = boxed.and_then(|root| crate::cargo::own(argv, root));
+    let mut limits = limits.clone();
+    limits.write.extend(cargo.clone());
+    limits.hide.extend(sockets(&limits));
+    let limits = &limits;
     let mut c = if cfg!(target_os = "macos") {
         let mut c = Command::new("/usr/bin/sandbox-exec");
         c.arg("-p").arg(mac_profile(limits, secret)).args(argv);
@@ -284,6 +417,9 @@ fn wrap_with(argv: &[String], limits: &Limits, secret: &[PathBuf]) -> Option<Com
     };
     crate::caches::point(&mut c, &limits.write);
     crate::config::pass_made_up_home(&mut c);
+    if let Some(own) = cargo {
+        crate::cargo::point(&mut c, &own);
+    }
     Some(c)
 }
 
@@ -363,16 +499,25 @@ fn mac_profile(l: &Limits, secret: &[PathBuf]) -> String {
     s += "(deny appleevent-send)\n(deny process-exec (literal \"/usr/bin/open\") (literal \"/usr/bin/osascript\") \
           (literal \"/usr/bin/security\") (literal \"/bin/launchctl\") (literal \"/usr/bin/crontab\") \
           (literal \"/usr/bin/at\") (literal \"/usr/bin/sudo\"))\n";
-    let doors: Vec<String> =
-        DOORS.iter().map(PathBuf::from).chain([home.join(".docker/run")]).map(|p| sub(&p)).collect();
-    s += &format!("(deny network-outbound {})\n", doors.join(" "));
-    if !l.network {
+    if l.network {
+        // A path stands for a socket here, so this leaves the internet as it is.
+        let services: Vec<String> = MAC_SERVICES.iter().map(|p| format!("(literal \"{p}\")")).collect();
+        s += &format!(
+            "(deny network-outbound (subpath \"/\"))\n(allow network-outbound {})\n",
+            services.join(" ")
+        );
+    } else {
         s += "(deny network*)\n(allow network-bind network-inbound (local ip \"localhost:*\"))\n\
               (allow network-outbound (remote ip \"localhost:*\"))\n";
-        if !l.write.is_empty() {
-            s += &format!("(allow network* {})\n", subs(&l.write));
-        }
     }
+    if !l.write.is_empty() {
+        // By its name too: a rule for `network*` does not lift one for `network-outbound`.
+        s += &format!("(allow network* network-outbound {})\n", subs(&l.write));
+    }
+    // The last rule counts. A closed file is still an open socket, so what is hidden is named here too.
+    let doors = DOORS.iter().map(PathBuf::from).chain(secret);
+    let doors: Vec<String> = doors.map(|p| sub(&p)).collect();
+    s += &format!("(deny network-outbound {})\n", doors.join(" "));
     s
 }
 
@@ -833,6 +978,9 @@ mod tests {
     fn container_services_are_out_of_reach() {
         let system = PathBuf::from("/var/run/docker.sock");
         let _own = UnixListener::bind(&system).ok();
+        // Not the whole temp folder: other tests delete files there while the sandbox starts.
+        let d = std::env::temp_dir().join(format!("td-doors-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
         for door in [system, user_home().join(".docker/run/docker.sock")] {
             if !available() || UnixStream::connect(&door).is_err() {
                 eprintln!("nothing answers at {}", door.display());
@@ -841,7 +989,7 @@ mod tests {
             let py = "import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])";
             let argv = ["python3", "-c", py, &door.to_string_lossy()].map(String::from);
             for network in [false, true] {
-                let limits = Limits::project(&std::env::temp_dir(), network, true);
+                let limits = Limits::project(&d, network, true);
                 let o = wrap(&argv, &limits).unwrap().output().unwrap();
                 let text = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
                 let refused = ["refused", "not permitted", "No such file"].iter().any(|r| text.contains(r));
@@ -849,5 +997,6 @@ mod tests {
             }
             eprintln!("{} was there and stayed out of reach", door.display());
         }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

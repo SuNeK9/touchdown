@@ -4,6 +4,9 @@ mod app;
 mod aside;
 mod clipboard;
 mod goal;
+#[cfg(test)]
+#[path = "../../core/tests/common/host.rs"]
+mod host;
 mod input;
 mod logo;
 mod markdown;

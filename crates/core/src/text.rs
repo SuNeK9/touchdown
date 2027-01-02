@@ -50,6 +50,37 @@ pub fn join_words(words: &[String]) -> String {
     words.iter().map(|w| if plain(w) { w.clone() } else { quote(w) }).collect::<Vec<_>>().join(" ")
 }
 
+/// A folder in the project as one word for the shell. A name that starts with `-` would be read as an option.
+pub(crate) fn folder_word(name: &str) -> String {
+    let safe = if name.starts_with('-') { format!("./{name}") } else { name.into() };
+    join_words(&[safe])
+}
+
+/// The folder and the rest of a line like `cd web && npm test`, also when the folder is quoted.
+pub(crate) fn after_cd(line: &str) -> Option<(String, &str)> {
+    let rest = line.trim().strip_prefix("cd ")?.trim_start();
+    let (mut dir, mut quote, mut chars) = (String::new(), None, rest.char_indices());
+    while let Some((i, c)) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some('\''), _) => dir.push(c),
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\\') => dir.push(chars.next()?.1),
+            (None, ' ') => {
+                let rest = rest[i..].trim_start().strip_prefix("&& ")?.trim_start();
+                return (!dir.is_empty()).then_some((dir, rest));
+            }
+            // The shell would put something else there.
+            (_, '$' | '`' | '\\')
+            | (None, '~' | '*' | '?' | '[' | '&' | ';' | '|' | '<' | '>' | '(' | '\n') => {
+                return None;
+            }
+            _ => dir.push(c),
+        }
+    }
+    None
+}
+
 /// Changes the folder `from` to `to` wherever the text names it or something inside it, but not in names
 /// that only begin the same way.
 pub(crate) fn move_paths(text: &str, from: &std::path::Path, to: &std::path::Path) -> String {
@@ -77,7 +108,20 @@ pub(crate) fn move_paths(text: &str, from: &std::path::Path, to: &std::path::Pat
 
 #[cfg(test)]
 mod tests {
-    use super::{join_words, move_paths};
+    use super::{after_cd, folder_word, join_words, move_paths};
+
+    #[test]
+    fn a_folder_is_read_as_it_was_written() {
+        for name in ["web", "my back", "it's", "-P", "--", "-", "a\"b", "$x", "a/b c"] {
+            let line = format!("cd {} && npm test", folder_word(name));
+            let (dir, rest) = after_cd(&line).unwrap();
+            assert_eq!((dir.strip_prefix("./").unwrap_or(&dir), rest), (name, "npm test"), "{line}");
+        }
+        assert_eq!(folder_word("-P"), "./-P");
+        for line in ["cd $x && a", "cd a; b && c", "cd a", "cd 'a && b", "npm test"] {
+            assert_eq!(after_cd(line), None, "{line}");
+        }
+    }
     use std::path::Path;
 
     #[test]

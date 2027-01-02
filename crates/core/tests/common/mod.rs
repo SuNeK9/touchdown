@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+mod host;
+pub use host::*;
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
@@ -20,6 +22,8 @@ pub struct Watch {
     /// Says no when the check would run without a sandbox. Otherwise yes, so that the same scripts work
     /// on computers without one.
     pub boxed_only: std::sync::atomic::AtomicBool,
+    /// How long it could go on with a helper, if it can.
+    pub time: Mutex<Option<std::time::Duration>>,
 }
 
 impl Ui for Watch {
@@ -32,6 +36,9 @@ impl Ui for Watch {
         }
         self.asked.lock().unwrap().push(q.clone());
         self.answers.lock().unwrap().pop().unwrap_or(Answer::No(None))
+    }
+    fn time_to_go_on(&self) -> Option<std::time::Duration> {
+        *self.time.lock().unwrap()
     }
 }
 
@@ -203,12 +210,6 @@ pub fn serve_with(
         }
     });
     (url, seen)
-}
-
-/// Whether this program runs. One that ended but was not waited for yet does not.
-pub fn there(pid: &str) -> bool {
-    let o = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
-    !matches!(String::from_utf8_lossy(&o.stdout).trim().chars().next(), None | Some('Z'))
 }
 
 /// Waits until it does not run any more.

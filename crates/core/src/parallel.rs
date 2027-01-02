@@ -1,16 +1,19 @@
 //! Several agents at once. Each works in its own copy of the project (a git worktree); the results
 //! are merged one by one, checked together, and only then placed in the user's folder.
 
-use crate::agent::{Agent, Lead, Options, Outcome};
+use crate::agent::{Agent, Lead, Options, Outcome, can_go_on};
 use crate::git::{self, run as git};
 use crate::redact::is_secret_file;
+use crate::results::{Check, Checked};
 use crate::router::Router;
 use crate::text::one_line;
+use crate::tools::Tools;
 use crate::ui::{Answer, Change, Event, Inbox, Member, Question, Ui};
-use crate::{Result, config};
+use crate::{Mode, Result, config};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use touchdown_brain::Brain;
 use touchdown_models::{Cancel, Message};
 
@@ -56,6 +59,8 @@ pub struct Report {
     pub check: Option<bool>,
     /// The check already failed before the agents started, and nothing new fails.
     pub old_failure: bool,
+    /// The check fails, and it could not be tested whether it did so before the agents started.
+    pub start_unknown: bool,
     /// Why the work was not placed.
     pub why: String,
 }
@@ -216,6 +221,93 @@ fn moved(task: &str, from: &Path, to: &Path) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Seat {
+    /// Also before it starts.
+    Works,
+    /// It was stopped or failed. Its conversation and its copy are still there.
+    Waits,
+    /// Its work is final, and may be combined.
+    Over,
+}
+
+/// Where each helper of one run stands. The work is combined when all are over, and nobody goes on after that.
+#[derive(Debug, Default)]
+struct Seats {
+    /// The time is when the waiting ends. It is only set while nobody works.
+    all: Mutex<(Vec<Seat>, Option<Instant>)>,
+    news: Condvar,
+    /// How long the user gets. `None` if nobody is there.
+    time: Option<Duration>,
+}
+
+impl Seats {
+    fn new(n: usize, time: Option<Duration>) -> Arc<Seats> {
+        Arc::new(Seats { all: Mutex::new((vec![Seat::Works; n], None)), news: Condvar::new(), time })
+    }
+
+    fn set(&self, i: usize, seat: Seat) {
+        let mut all = self.all.lock().unwrap();
+        all.0[i] = seat;
+        let works = all.0.contains(&Seat::Works);
+        all.1 = self.time.filter(|_| !works).map(|t| Instant::now() + t);
+        self.news.notify_all();
+    }
+
+    /// Blocks until the user goes on with this one (true), or until its work is final.
+    fn wait(&self, i: usize, cancel: &Cancel) -> bool {
+        let mut all = self.all.lock().unwrap();
+        loop {
+            match all.0[i] {
+                Seat::Works => return true,
+                Seat::Over => return false,
+                Seat::Waits => {}
+            }
+            if cancel.is_stopped() || all.1.is_some_and(|end| Instant::now() >= end) {
+                // All at once, so that nobody goes on while others are combined.
+                all.0.iter_mut().filter(|s| **s == Seat::Waits).for_each(|s| *s = Seat::Over);
+                self.news.notify_all();
+                return false;
+            }
+            all = self.news.wait_timeout(all, Duration::from_millis(50)).unwrap().0;
+        }
+    }
+}
+
+/// The user's way to go on with one helper. It never goes on by itself.
+#[derive(Clone, Debug, Default)]
+pub struct Again {
+    seats: Arc<Seats>,
+    at: usize,
+    cancel: Cancel,
+}
+
+impl Again {
+    /// Lets the helper go on where it stopped, in the same copy. False if it works, or if its work is final.
+    pub fn go_on(&self) -> bool {
+        let mut all = self.seats.all.lock().unwrap();
+        if all.0.get(self.at) != Some(&Seat::Waits) {
+            return false;
+        }
+        // Now and not later, so that a new stop right after this one counts.
+        self.cancel.reset();
+        if self.cancel.is_stopped() {
+            return false;
+        }
+        all.0[self.at] = Seat::Works;
+        all.1 = None;
+        self.seats.news.notify_all();
+        true
+    }
+
+    /// Whether it waits for the user, and how long still if no other helper works.
+    pub fn waits(&self) -> Option<Option<Duration>> {
+        let all = self.seats.all.lock().unwrap();
+        let waits = all.0.get(self.at) == Some(&Seat::Waits);
+        waits.then(|| all.1.map(|end| end.saturating_duration_since(Instant::now())))
+    }
+}
+
 /// One run of several agents, whoever started it.
 struct Work<'a> {
     router: &'a Arc<Router>,
@@ -227,11 +319,13 @@ struct Work<'a> {
     /// What each agent is told, and a line for its commit.
     tasks: Vec<(String, String)>,
     reach: Vec<(Inbox, Cancel)>,
+    seats: Arc<Seats>,
     options: &'a (dyn Fn(usize, &Path) -> Options + Sync),
     /// How many may work at the same time.
     most: usize,
     /// Called when the copies are ready, before the agents start.
     begin: &'a (dyn Fn(&[PathBuf]) + Sync),
+    /// Called whenever an agent ended, and again if its work was left out.
     end: &'a (dyn Fn(usize, &Piece) + Sync),
 }
 
@@ -240,20 +334,57 @@ impl Work<'_> {
         Agent::new(self.router.clone(), (self.ui)(i), cancel.clone(), (self.options)(i, dir))
     }
 
-    /// Lets one agent do its task.
+    /// Lets one agent do its task, and go on with it as often as the user wants.
     fn one(&self, i: usize, dir: &Path) -> Piece {
+        /// Also when it crashes, because the others would wait for it.
+        struct Over<'a>(&'a Seats, usize);
+        impl Drop for Over<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1, Seat::Over);
+            }
+        }
+        let _over = Over(&self.seats, i);
+        let mut agent = None;
+        loop {
+            let p = self.round(i, dir, &mut agent);
+            let can = match &p.result {
+                Ok(o) => !o.is_good(),
+                Err(e) => can_go_on(e),
+            };
+            let waits = can && self.seats.time.is_some() && !self.cancel.is_stopped();
+            if waits {
+                self.seats.set(i, Seat::Waits);
+            }
+            (self.end)(i, &p);
+            if !waits || !self.seats.wait(i, self.cancel) {
+                return p;
+            }
+        }
+    }
+
+    /// The first time its task, then what is left of it. `agent` keeps the conversation.
+    fn round(&self, i: usize, dir: &Path, agent: &mut Option<Agent>) -> Piece {
         let (inbox, cancel) = &self.reach[i];
         let mut said = String::new();
         let result = if cancel.is_stopped() {
             Ok(Outcome::Stopped)
         } else {
-            self.agent(i, cancel, dir).and_then(|mut a| {
+            let begun = agent.is_some();
+            let ready = match agent.take() {
+                Some(a) => Ok(a),
+                None => self.agent(i, cancel, dir),
+            };
+            ready.and_then(|a| {
+                let a = agent.insert(a);
                 a.inbox = inbox.clone();
-                let mut r = a.turn(&moved(&self.tasks[i].0, self.home, dir));
+                let mut r = match begun {
+                    true => a.go_on(),
+                    false => a.turn(&moved(&self.tasks[i].0, self.home, dir)),
+                };
                 // Typed in the last moment, after the agent had stopped reading.
-                loop {
+                while matches!(r, Ok(o) if o != Outcome::Stopped) {
                     let late: Vec<String> = inbox.lock().unwrap().drain(..).collect();
-                    if late.is_empty() || !matches!(r, Ok(o) if o != Outcome::Stopped) {
+                    if late.is_empty() {
                         break;
                     }
                     a.tools.ui.event(Event::Steered(late.join("\n")));
@@ -298,7 +429,6 @@ impl Work<'_> {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(dir) = dirs.get(i) else { return };
                         let p = self.one(i, dir);
-                        (self.end)(i, &p);
                         *done[i].lock().unwrap() = Some(p);
                     }
                 });
@@ -334,37 +464,52 @@ impl Work<'_> {
         } else {
             let mut a = self.agent(n, self.cancel, &total)?;
             if let Some(check) = a.tools.run_check() {
-                let (unknown, mut ok, output) = (check.unknown(), check.ok, check.text);
-                let mut old = None;
+                let (unknown, mut ok) = (check.unknown(), check.ok);
+                let mut old = Start::Passed;
                 if unknown {
                     a.tools.ui.event(Event::Notice(
                         "The check did not run to its end, so the combined work is not tested.".into(),
                     ));
                 } else if !ok {
                     old = self.failed_before(place, start)?;
-                    report.old_failure = nothing_new(&old, &output);
+                    report.old_failure = nothing_new(&old, &check, &a.tools);
+                    report.start_unknown = matches!(old, Start::Unknown);
                 }
                 if !ok && !unknown && !report.old_failure {
-                    a.tools.ui.event(Event::Notice("The combined work fails its check. Fixing it.".into()));
+                    let more = match report.start_unknown {
+                        true => {
+                            " The project as it was could not be tested, so nobody knows whether it failed before."
+                        }
+                        false => "",
+                    };
+                    a.tools
+                        .ui
+                        .event(Event::Notice(format!("The combined work fails its check.{more} Fixing it.")));
                     let goals: Vec<&str> = self.tasks.iter().map(|t| t.0.as_str()).collect();
                     let leave = match &old {
-                        Some(old) if !old.is_empty() => {
+                        Start::Failed(old) if !old.failed.is_empty() => {
                             format!(
                                 "\n\nThese failed before the changes, so leave them alone: {}",
-                                old.join(", ")
+                                old.failed.join(", ")
                             )
                         }
+                        Start::Unknown => "\n\nThe project could not be tested before the changes, so nobody knows whether they did this. If it is an older problem, leave it alone and say so.".into(),
                         _ => String::new(),
                     };
                     let ask = format!(
-                        "Several changes were just merged and the check now fails:\n{output}{leave}\n\nFix it while keeping what every change was meant to do:\n- {}",
+                        "Several changes were just merged and the check now fails:\n{}{leave}\n\nFix it while keeping what every change was meant to do:\n- {}",
+                        check.text,
                         goals.join("\n- ")
                     );
                     let done = a.turn(&ask);
                     commit_all(place, &total, "Fix problems after merging")?;
                     ok = matches!(done, Ok(Outcome::Passed | Outcome::Builds));
-                    if !ok && old.is_some() && matches!(done, Ok(Outcome::Failing | Outcome::Finished)) {
-                        report.old_failure = a.tools.run_check().is_some_and(|c| nothing_new(&old, &c.text));
+                    if !ok
+                        && matches!(old, Start::Failed(_))
+                        && matches!(done, Ok(Outcome::Failing | Outcome::Finished))
+                    {
+                        report.old_failure =
+                            a.tools.run_check().is_some_and(|c| nothing_new(&old, &c, &a.tools));
                     }
                 }
                 report.check = (!report.old_failure && !unknown).then_some(ok);
@@ -374,8 +519,8 @@ impl Work<'_> {
         Ok((report, Some(commit), total))
     }
 
-    /// Runs the check on the project as it was. The names of what failed, or `None` if it passed.
-    fn failed_before(&self, place: &mut Place, start: &str) -> Result<Option<Vec<String>>> {
+    /// Runs the check on the project as it was.
+    fn failed_before(&self, place: &mut Place, start: &str) -> Result<Start> {
         let dir = place.add("before", start)?;
         let a = Agent::new(
             self.router.clone(),
@@ -383,8 +528,13 @@ impl Work<'_> {
             self.cancel.clone(),
             (self.options)(usize::MAX, &dir),
         )?;
-        let old = a.tools.run_check().filter(|c| !c.ok && !c.unknown());
-        Ok(old.map(|c| c.failed))
+        Ok(match a.tools.run_check() {
+            Some(c) if c.ok => Start::Passed,
+            Some(c) if !c.unknown() && !c.killed => {
+                Start::Failed(a.tools.last_check.lock().unwrap().clone().unwrap_or_default().into())
+            }
+            _ => Start::Unknown,
+        })
     }
 
     /// Merges one piece. If it conflicts, an agent resolves it; if that fails, nothing is merged.
@@ -423,15 +573,27 @@ impl Work<'_> {
     }
 }
 
+/// What the check says about the project as it was before the agents started.
+enum Start {
+    Passed,
+    /// With the names of what failed, as far as they can be read.
+    Failed(Box<Checked>),
+    /// It did not run to its end, so nobody knows.
+    Unknown,
+}
+
 /// Whether everything that fails now also failed before. If the names cannot be read, a check that
 /// failed before says nothing about the new work, so it is not held against it.
-fn nothing_new(old: &Option<Vec<String>>, output: &str) -> bool {
-    let Some(old) = old else { return false };
-    let now = crate::results::read(false, output).failed;
-    if old.is_empty() || now.is_empty() {
-        old.is_empty() == now.is_empty()
+fn nothing_new(old: &Start, check: &Check, tools: &Tools) -> bool {
+    let Start::Failed(old) = old else { return false };
+    if check.ok || check.unknown() || check.killed {
+        return false;
+    }
+    let now = tools.last_check.lock().unwrap().clone().unwrap_or_default();
+    if old.failed.is_empty() || now.failed.is_empty() {
+        old.failed.is_empty() == now.failed.is_empty()
     } else {
-        now.iter().all(|n| old.contains(n))
+        now.failed.iter().all(|n| old.failed.contains(n) && now.same_test(old, n))
     }
 }
 
@@ -444,15 +606,27 @@ impl Ui for Silent {
     }
 }
 
-/// Separate tasks from the command line. The result becomes new commits on the user's branch.
+/// Said instead of starting anything in Plan mode.
+pub const PLAN_ONLY_READS: &str = "Plan mode only reads, and `touchdown parallel` changes files and commits them, so nothing was started. To run it anyway, add `--mode auto`, or `--mode ask` to approve each change.";
+
+/// Separate tasks from the command line. The result becomes new commits on the user's branch. `check` is the
+/// user's choice for this run; without one, what they set for the project counts, and else what is found.
 pub fn run(
     router: Arc<Router>,
     ui: &(dyn Fn(usize) -> Arc<dyn Ui> + Sync),
     cancel: &Cancel,
     dir: &Path,
     goals: &[String],
+    check: Option<String>,
+    mode: Mode,
 ) -> Result<Report> {
+    if mode == Mode::Plan {
+        return Err(PLAN_ONLY_READS.into());
+    }
     let root = config::project_root(dir)?;
+    // The copies that the agents work in do not have it.
+    let set = touchdown_brain::settings_dir(&root, &router.home().0).join("check");
+    let check = check.or_else(|| std::fs::read_to_string(set).ok());
     git::check_settings(&root)?;
     let start = git(&root, &["rev-parse", "HEAD"])
         .map_err(|_| "Parallel work needs a git project with at least one commit.")?;
@@ -467,7 +641,14 @@ pub fn run(
         home: &root,
         tasks: goals.iter().map(|g| (g.clone(), one_line(g, 70))).collect(),
         reach: goals.iter().map(|_| (Inbox::default(), cancel.part())).collect(),
-        options: &|_, dir| Options { save: false, base: Some(root.clone()), ..Options::new(dir) },
+        seats: Seats::new(goals.len(), None),
+        options: &|_, dir| Options {
+            save: false,
+            mode,
+            check: check.clone(),
+            base: Some(root.clone()),
+            ..Options::new(dir)
+        },
         // More would mostly wait for rate limits and the computer.
         most: 4,
         begin: &|_| {},
@@ -501,11 +682,15 @@ pub struct Crew<'a> {
 }
 
 pub fn crew(c: Crew) -> Result<Report> {
+    let mode = c.lead.mode.clone();
+    let mode = || *mode.read().unwrap();
+    let alone = mode() == Mode::Auto;
     git::check_settings(c.root)?;
     let mut place = Place::new(c.root, &c.router.home().0)?;
     let start = place.snapshot()?;
     let n = c.goals.len();
     let reach: Vec<(Inbox, Cancel)> = (0..n).map(|_| (Inbox::default(), c.cancel.part())).collect();
+    let seats = Seats::new(n, c.ui.time_to_go_on());
     let tasks = c.goals.iter().enumerate().map(|(i, g)| {
         let others: Vec<String> = c.goals.iter().enumerate().filter(|(j, _)| *j != i)
             .map(|(_, o)| format!("- {}: {}", o.name, one_line(&o.task, 200))).collect();
@@ -527,6 +712,7 @@ pub fn crew(c: Crew) -> Result<Report> {
         home: c.root,
         tasks: tasks.collect(),
         reach: reach.clone(),
+        seats: seats.clone(),
         // The tests of the whole project cannot pass while the other parts are missing. A helper runs the
         // tests of its own part; the full check runs once, on everything together.
         options: &|i, dir| Options {
@@ -538,18 +724,25 @@ pub fn crew(c: Crew) -> Result<Report> {
         },
         most: n,
         begin: &|dirs| {
-            let members = c.goals.iter().zip(dirs).zip(&reach).map(|((g, d), (inbox, cancel))| Member {
-                name: g.name.clone(),
-                task: g.task.clone(),
-                root: d.clone(),
-                inbox: inbox.clone(),
-                cancel: cancel.clone(),
-            });
+            let members =
+                c.goals.iter().zip(dirs).zip(&reach).enumerate().map(|(at, ((g, d), (inbox, cancel)))| {
+                    Member {
+                        name: g.name.clone(),
+                        task: g.task.clone(),
+                        root: d.clone(),
+                        inbox: inbox.clone(),
+                        cancel: cancel.clone(),
+                        again: Again { seats: seats.clone(), at, cancel: cancel.clone() },
+                    }
+                });
             c.ui.event(Event::Crew(members.collect()));
         },
         end: &|i, p| {
             let (ok, text) = p.words();
             c.ui.event(Event::MemberEnd(i, ok, text));
+            if let Some(b) = &p.left_on {
+                c.ui.event(Event::Kept(b.clone()));
+            }
         },
     };
     let (mut report, commit, total) = work.run(&mut place, &start)?;
@@ -565,9 +758,19 @@ pub fn crew(c: Crew) -> Result<Report> {
     let files: Vec<String> =
         String::from_utf8_lossy(&list).split('\0').filter(|f| !f.is_empty()).map(String::from).collect();
     report.why = if report.check == Some(false) {
-        "the check fails on it".into()
+        let more = match report.start_unknown {
+            true => {
+                ", and nobody knows whether it failed before, because the project as it was could not be tested"
+            }
+            false => "",
+        };
+        format!("the check fails on it{more}")
     } else if let Some(f) = files.iter().find(|f| !(c.may_change)(f)) {
         format!("it changes {f}, which is protected")
+    } else if mode() == Mode::Plan {
+        "Plan mode was turned on while they worked, so nothing may be changed there".into()
+    } else if alone && mode() == Mode::Ask && !files.is_empty() && !put_it_in(c.ui, &files) {
+        "Ask mode was turned on while they worked, and the user did not agree to it".into()
     } else if let Err(e) = put(&place, &start, &commit) {
         format!("it does not fit files that changed meanwhile ({})", one_line(&e, 200))
     } else {
@@ -584,8 +787,22 @@ pub fn crew(c: Crew) -> Result<Report> {
         }
         return Ok(report);
     };
-    report.branch = Some(place.keep("", &commit)?);
+    let branch = place.keep("", &commit)?;
+    c.ui.event(Event::Kept(branch.clone()));
+    report.branch = Some(branch);
     Ok(report)
+}
+
+/// The agents began without questions, and now the user wants to be asked.
+fn put_it_in(ui: &Arc<dyn Ui>, files: &[String]) -> bool {
+    let answer = ui.ask(&Question {
+        title: "Put the combined work of the agents into the project?".into(),
+        detail: files.join("\n"),
+        reason: "you turned on Ask mode while they worked".into(),
+        can_always: false,
+        from: None,
+    });
+    !matches!(answer, Answer::No(_))
 }
 
 /// Brings the difference between two commits into the project folder: all of it or nothing.

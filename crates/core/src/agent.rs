@@ -16,11 +16,11 @@ use crate::text::{head, one_line, some};
 use crate::tools::{Setup, Tools, from_outside};
 use crate::trust::{INSTRUCTIONS, Trust, extras_of};
 use crate::ui::{Event, Status, Ui};
-use crate::{Result, mcp, plugins, prompt, sandbox, skills};
+use crate::{Result, folders, mcp, plugins, prompt, sandbox, skills};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use touchdown_brain::Brain;
@@ -33,6 +33,12 @@ const PATIENCE: u64 = 300;
 
 /// Said when a conversation is opened that another window has open too.
 pub const SHARED: &str = "This conversation is also open in another window. Each window goes on by itself and does not see what the other one says. Nothing is lost: next time you find both here.";
+
+/// A shortened conversation begins with this.
+const SUMMARY: &str = "(Summary of the conversation so far.)";
+/// Among the facts of a shortened conversation and in the answer of helpers, so that it is still known after a
+/// new start.
+pub(crate) const READ_OUTSIDE: &str = "Web pages or tool servers were used.\n";
 
 pub struct Options {
     pub dir: PathBuf,
@@ -72,6 +78,8 @@ pub struct Lead {
     pub trusted: bool,
     /// The model or preset.
     pub choice: String,
+    /// See `Tools::outside`.
+    pub outside: Arc<AtomicBool>,
 }
 
 impl Options {
@@ -164,6 +172,7 @@ pub struct Agent {
     thread: String,
     /// The check failed in this turn.
     failed: bool,
+    count: Count,
     /// What the provider should still have from the last request.
     kept: Option<Kept>,
     /// Why it did not, in this turn.
@@ -172,6 +181,18 @@ pub struct Agent {
     look: Option<Looked>,
     /// The spending limit that the model was told is near.
     limit_near: f64,
+}
+
+/// What is counted over a whole turn, however often the work goes on after a check.
+#[derive(Default)]
+struct Count {
+    steps: usize,
+    /// How often a check failed.
+    rounds: u32,
+    /// The model heard that the check cannot run.
+    late: bool,
+    /// How often a hook asked for more.
+    held: usize,
 }
 
 struct Kept {
@@ -351,6 +372,7 @@ impl Agent {
         let (servers, failed) = mcp::start_all(&servers, &root, &home);
         failed.into_iter().for_each(|f| ui.event(Event::Notice(format!("Tool server not started. {f}"))));
 
+        let own = o.check.is_none() && !has_set_check(&brain);
         let check = match o.check {
             Some(c) => Some(c.trim().to_string()).filter(|c| !c.is_empty()),
             None => check_of(&brain, &root),
@@ -381,7 +403,8 @@ impl Agent {
         let rules = router.config.read().unwrap().rules.clone();
         let rules = match &o.from {
             Some(l) => l.rules.clone(),
-            None => rules.and(Rules::read(&brain.dir().join("rules.toml"))?),
+            // Those of the user's own folder also count for work in a copy.
+            None => rules.and(Rules::of_project(&base, &home.0)?),
         };
         let mode = o.from.as_ref().map_or_else(|| Arc::new(RwLock::new(o.mode)), |l| l.mode.clone());
         let asked = session.words(brain.dir());
@@ -400,7 +423,18 @@ impl Agent {
         if session.is_shared() {
             ui.event(Event::Notice(SHARED.into()));
         }
-        let outside = history.iter().any(|m| matches!(m, Message::Tool { name, .. } if from_outside(name)));
+        let read = history.iter().any(|m| match m {
+            Message::Tool { name, text, .. } => {
+                from_outside(name) || name == "start_agents" && text.contains(READ_OUTSIDE)
+            }
+            // The steps themselves are gone from a shortened conversation.
+            Message::User { text, .. } => text.starts_with(SUMMARY) && text.contains(READ_OUTSIDE),
+            _ => false,
+        });
+        let outside = o.from.as_ref().map(|l| l.outside.clone()).unwrap_or_default();
+        if read {
+            outside.store(true, Ordering::Relaxed);
+        }
         let tools = Tools::new(Setup {
             undo: undo.flatten(),
             base,
@@ -425,12 +459,14 @@ impl Agent {
             rules,
             programs: o.programs,
         })?;
+        tools.projects.lock().unwrap().on = own;
         let ids: Vec<String> = match o.resume {
             Some(_) => session.known(tools.brain.lock().unwrap().dir()).into_iter().map(|p| p.id).collect(),
             None => vec![],
         };
         let earlier = tools.undo.as_ref().and_then(|u| u.before(&ids).ok()).unwrap_or_default();
         tools.touched.lock().unwrap().extend(earlier.iter().map(|f| f.0.clone()));
+        tools.projects.lock().unwrap().changed(earlier.iter().map(|f| f.0.clone()));
         // An old conversation may not know the skills that were added since.
         let told = tools.skills().into_iter().map(|s| s.name);
         let told = told.filter(|n| system.contains(&format!("\n- {n}: "))).collect();
@@ -476,6 +512,7 @@ impl Agent {
             max_steps: o.steps,
             thread: random_name(),
             failed: false,
+            count: Count::default(),
             kept: None,
             cache_lost: vec![],
             look: None,
@@ -585,7 +622,10 @@ impl Agent {
         self.push(Message::user(format!(
             "(The user undid the changes from \"{title}\". These files are back to how they were: {list})"
         )));
-        Ok(format!("Undid \"{title}\": {list}. Files that git ignores are not covered."))
+        Ok(format!(
+            "Undid \"{title}\": {}. Files that git ignores are not covered.",
+            crate::text::some(&files)
+        ))
     }
 
     /// What was noted about these files is not true any more.
@@ -709,6 +749,7 @@ impl Agent {
             self.tools.unchecked.store(false, Ordering::Relaxed);
             self.tools.self_checked.store(false, Ordering::Relaxed);
         }
+        self.tools.projects.lock().unwrap().new_turn(new.is_none());
         self.tools.confirmed.lock().unwrap().clear();
         self.changed.clear();
         let mut added = String::new();
@@ -818,7 +859,31 @@ impl Agent {
         };
         // Only a tool that changes something waits for it. Without one there is nothing to undo, and the
         // save goes on by itself: the first one in a large project takes a while.
-        let result = self.work(&mut wait_for_save);
+        self.count = Count::default();
+        let mut failed = false;
+        let result = loop {
+            let result = self.work(&mut wait_for_save);
+            // Only the agent's own edits set this. What a check or a program wrote is noted after it.
+            let edited = self.tools.projects.lock().unwrap().go;
+            self.note_changed();
+            let Ok(whole @ (Outcome::Passed | Outcome::Builds | Outcome::Finished)) = result else {
+                break result;
+            };
+            if failed && !edited {
+                break Ok(Outcome::Failing);
+            }
+            match self.check_projects(whole) {
+                Ok(end) => break end,
+                Err((line, text)) => {
+                    if !self.one_more_round(&format!("`{line}`")) {
+                        break Ok(Outcome::Failing);
+                    }
+                    self.push(Message::user(text));
+                }
+            }
+            failed = true;
+            self.tools.projects.lock().unwrap().go = false;
+        };
         let before = self.before.lock().unwrap().take();
         if let (Some(u), Some(b)) = (&self.undo, before) {
             match u.finish_since(&b, id, &one_line(input, 60), then) {
@@ -841,17 +906,101 @@ impl Agent {
                     m @ ..120 => format!(" It should work again in about {m} minutes."),
                     m => format!(" It should work again in about {} hours.", m.div_ceil(60)),
                 });
-                Err(format!(
-                    "{}.{} Nothing is lost: F5 or /continue in the app goes on where it stopped, also with another model.",
-                    e.message.trim_end_matches('.'),
-                    wait.unwrap_or_default()
-                ))
+                // The agent that started a helper reads this too, and cannot press a key.
+                let next = match self.tools.lead {
+                    Some(_) => "",
+                    None => {
+                        " Nothing is lost: F5 or /continue in the app goes on where it stopped, also with another model."
+                    }
+                };
+                let wait = wait.unwrap_or_default();
+                Err(format!("{}.{wait}{next}", e.message.trim_end_matches('.')))
             }
             Err(e) => Err(e.message),
             Ok(o) => Ok(o),
         };
         self.log(&result, began.elapsed(), usage, spent);
         result
+    }
+
+    /// Notes which files changed since the last look in this turn.
+    fn note_changed(&self) {
+        let before = self.before.lock().unwrap().clone();
+        let mut p = self.tools.projects.lock().unwrap();
+        let (Some(undo), Some(before), true) = (&self.undo, before, p.on) else { return };
+        if touchdown_brain::is_only_a_folder(&self.tools.root)
+            && let Ok(now) = undo.save()
+        {
+            let files = undo.changed(p.seen.as_ref().unwrap_or(&before), &now).unwrap_or_default();
+            p.changed(files.into_iter().map(|c| c.1));
+            p.seen = Some(now);
+        }
+    }
+
+    /// Once the check of the whole repository has nothing to repair: the own check of each changed project.
+    /// Returns how the work ends, or the command that failed and what the model should hear of it.
+    fn check_projects(
+        &self,
+        whole: Outcome,
+    ) -> Result<Result<Outcome, touchdown_models::Error>, (String, String)> {
+        let projects = || self.tools.projects.lock().unwrap();
+        let go = Some(projects()).is_some_and(|p| p.on && p.go);
+        let files = projects().waits.clone();
+        let (parts, all) = if go { folders::find(&self.tools.root) } else { (vec![], true) };
+        if !all {
+            self.notice(folders::TOO_MANY);
+        }
+        if parts.is_empty() {
+            return Ok(Ok(whole));
+        }
+        for part in &parts {
+            if !files.iter().any(|f| folders::owner(&parts, f) == Some(&part.name)) {
+                continue;
+            }
+            let Some(line) = &part.line else {
+                projects().note(part, Err("changed, no check found"));
+                continue;
+            };
+            let check = self.tools.check_own(line);
+            if let Err(e) = self.tools.cancel.check() {
+                return Ok(Err(e));
+            }
+            let result = match check {
+                None => Err("changed, not allowed to run"),
+                Some((c, empty)) if c.ok => Ok(part.builds || empty),
+                Some((c, _)) if c.unknown() || crate::referee::not_installed(&self.tools.root, line, &c) => {
+                    Err("changed, its tests cannot run here")
+                }
+                // Pytest from the top looks at it too, and some tests only run from there.
+                Some(_) if part.python && self.tools.check.is_some() => Err(folders::UNSURE),
+                Some((c, _)) => {
+                    let hint = if c.hint.is_empty() { String::new() } else { format!("\n\n{}", c.hint) };
+                    let text = format!(
+                        "(Automatic check, not written by the user.) `{line}` failed:\n{}{hint}\n\nFix the cause. If this failure is unrelated to your change, leave it alone and say so.",
+                        c.text,
+                    );
+                    return Err((line.clone(), text));
+                }
+            };
+            projects().note(part, result);
+        }
+        let mut p = projects();
+        p.waits.clear();
+        p.words(&parts, whole != Outcome::Finished).into_iter().for_each(|w| self.notice(w));
+        let outside: Vec<String> =
+            files.into_iter().filter(|f| folders::owner(&parts, f).is_none()).collect();
+        if !outside.is_empty() {
+            self.notice(format!("Changed outside of these projects: {}", some(&outside)));
+        }
+        let all = all && outside.is_empty() && p.results.len() == parts.len();
+        Ok(Ok(match whole {
+            _ if p.results.values().any(|r| *r != folders::PASSED) => Outcome::Finished,
+            // Without a result for the whole repository, only that of every project says that all was tested.
+            Outcome::Finished if self.tools.check.is_some() || !all => whole,
+            _ if p.builds => Outcome::Builds,
+            Outcome::Finished => Outcome::Passed,
+            _ => whole,
+        }))
     }
 
     /// Notes where the time and money of this turn went.
@@ -889,8 +1038,7 @@ impl Agent {
             text += &format!("\n\n{}", check.hint);
         }
         let before = self.before.lock().unwrap().clone();
-        let old = before.map(|b| self.tools.failed_with(&b)).unwrap_or_default();
-        let old: Vec<String> = check.failed.iter().filter(|f| old.contains(f)).cloned().collect();
+        let old = before.map(|b| self.tools.failed_with(&b, &check.failed)).unwrap_or_default();
         if !old.is_empty() {
             text += &format!(
                 "\n\nAlready failed before you changed anything in this turn: {}. Leave these alone unless the user asked for them.",
@@ -903,16 +1051,14 @@ impl Agent {
     fn work(&mut self, wait_for_save: &mut dyn FnMut(&dyn Ui)) -> Result<Outcome, touchdown_models::Error> {
         let invalid = |m: String| touchdown_models::Error::new(ErrorKind::Invalid, m);
         let max_rounds = self.tools.router.config.read().unwrap().max_fix_rounds;
-        let mut rounds = 0;
         let mut last_check = None;
-        let mut late = false;
         let mut repeats: HashMap<String, usize> = HashMap::new();
-        let mut held = 0;
         let mut circles = Circles::default();
         let mut silent = 0;
         let mut looks = 0;
         let mut wordless = 0;
-        for _ in 0..self.max_steps {
+        while self.count.steps < self.max_steps {
+            self.count.steps += 1;
             self.tools.cancel.check()?;
             self.read_inbox();
             self.guard_spending().map_err(invalid)?;
@@ -958,7 +1104,7 @@ impl Agent {
                         // It passed, and then failed when the model ran it itself.
                         last_check = None;
                     }
-                    if last_check != Some(false) && self.look_again() || self.hook_goes_on(&mut held) {
+                    if last_check != Some(false) && self.look_again() || self.hook_goes_on() {
                         continue;
                     }
                     return Ok(match last_check {
@@ -968,7 +1114,7 @@ impl Agent {
                     });
                 }
                 // Before the work is called failing, everything must have run.
-                let near = rounds < max_rounds;
+                let near = self.count.rounds < max_rounds;
                 let Some(check) = self.tools.check_from(near) else { return Ok(Outcome::Finished) };
                 self.tools.cancel.check()?;
                 last_check = (!check.unknown()).then_some(check.ok);
@@ -977,10 +1123,10 @@ impl Agent {
                     self.notice(
                         "The check needs a program that is not installed here, so this is not tested.",
                     );
-                    if late {
+                    if self.count.late {
                         return Ok(Outcome::Finished);
                     }
-                    late = true;
+                    self.count.late = true;
                     self.push(Message::user(format!(
                         "(Automatic check, not written by the user.) `{}` could not run, because a program is missing:\n{}\n\nThis says nothing about your change. If it is one of the project's own packages, install them the usual way. If not, change nothing, do not look for a way around it, and tell the user what is missing and that the work is not tested.",
                         self.tools.check.as_deref().unwrap_or(""),
@@ -990,15 +1136,49 @@ impl Agent {
                     self.tools.unchecked.store(true, Ordering::Relaxed);
                     continue;
                 }
+                if check.closed {
+                    self.notice(format!("Not tested. {}", crate::cargo::CLOSED));
+                    if self.count.late {
+                        return Ok(Outcome::Finished);
+                    }
+                    self.count.late = true;
+                    self.push(Message::user(format!(
+                        "(Automatic check, not written by the user.) `{}` did not start. {} This says nothing about your change, so change nothing because of it. The check runs again when you are done.",
+                        self.tools.check.as_deref().unwrap_or(""),
+                        crate::cargo::CLOSED,
+                    )));
+                    self.tools.unchecked.store(true, Ordering::Relaxed);
+                    continue;
+                }
+                if let Some(u) = &check.unfetched {
+                    self.notice(format!(
+                        "Not {}tested. {} {}",
+                        if u.after { "all is " } else { "" },
+                        u.why(),
+                        u.advice()
+                    ));
+                    if self.count.late {
+                        return Ok(Outcome::Finished);
+                    }
+                    self.count.late = true;
+                    self.push(Message::user(format!(
+                        "(Automatic check, not written by the user.) `{}` did not get to its end. {}\n{}\n\nIf you changed which packages the project uses, a name or version may be wrong: get them in a command with network set to true, and correct what is wrong. If you did not, this says nothing about your change, so change nothing because of it. The check runs again when you are done.",
+                        self.tools.check.as_deref().unwrap_or(""),
+                        u.untested(),
+                        crate::text::tail(&check.text, 2000),
+                    )));
+                    self.tools.unchecked.store(true, Ordering::Relaxed);
+                    continue;
+                }
                 if check.timed_out {
                     let minutes = self.tools.router.config.read().unwrap().check_minutes;
                     self.notice(format!(
                         "The check did not finish in {minutes} minutes, so this is not tested. Give it more time with `check_minutes` in config.toml, or set a smaller check with `touchdown check`."
                     ));
-                    if late {
+                    if self.count.late {
                         return Ok(Outcome::Finished);
                     }
-                    late = true;
+                    self.count.late = true;
                     self.push(Message::user(format!(
                         "(Automatic check, not written by the user.) `{}` was stopped after {minutes} minutes. That is no failure: the tests may just be slow. The end of its output:\n{}\n\nIf your change can make something run forever, fix that. If not, change nothing, do not run the whole check again, and tell the user that it did not finish.",
                         self.tools.check.as_deref().unwrap_or(""),
@@ -1007,23 +1187,13 @@ impl Agent {
                     continue;
                 }
                 if check.ok {
-                    if self.look_again() || self.hook_goes_on(&mut held) {
+                    if self.look_again() || self.hook_goes_on() {
                         continue;
                     }
                     return Ok(self.passed());
                 }
-                rounds += 1;
-                self.failed = true;
-                if rounds > max_rounds {
-                    self.notice(format!("The check still fails after {max_rounds} attempts."));
+                if !self.one_more_round("The check") {
                     return Ok(self.failing());
-                }
-                // The usual model is stuck, so a stronger one takes over.
-                if rounds == 2 && self.choice == "auto" {
-                    self.level = Level::Best;
-                    if let Ok(t) = self.target() {
-                        self.notice(format!("Switching to {} for this one.", short(&t.name())));
-                    }
                 }
                 self.push(Message::user(format!(
                     "(Automatic check, not written by the user.) `{}` failed:\n{}{}\n\nFix the cause. If this failure is unrelated to your change, leave it alone and say so.",
@@ -1095,6 +1265,25 @@ impl Agent {
         }
         self.notice(format!("Stopped after {} steps. F5 or /continue goes on.", self.max_steps));
         Ok(Outcome::Stopped)
+    }
+
+    /// Counts a failed check. False when the model had its attempts in this turn.
+    fn one_more_round(&mut self, what: &str) -> bool {
+        let max = self.tools.router.config.read().unwrap().max_fix_rounds;
+        self.count.rounds += 1;
+        self.failed = true;
+        if self.count.rounds > max {
+            self.notice(format!("{what} still fails after {max} attempts."));
+            return false;
+        }
+        // The usual model is stuck, so a stronger one takes over.
+        if self.count.rounds == 2 && self.choice == "auto" {
+            self.level = Level::Best;
+            if let Ok(t) = self.target() {
+                self.notice(format!("Switching to {} for this one.", short(&t.name())));
+            }
+        }
+        true
     }
 
     /// What a passing check means in this project.
@@ -1223,15 +1412,15 @@ impl Agent {
     }
 
     /// Lets a Stop hook send the agent back to work, at most three times in one turn.
-    fn hook_goes_on(&mut self, held: &mut usize) -> bool {
-        if *held >= 3 || !self.tools.hooks.has("Stop") {
+    fn hook_goes_on(&mut self) -> bool {
+        if self.count.held >= 3 || !self.tools.hooks.has("Stop") {
             return false;
         }
-        let more = json!({"continuation_active": *held > 0});
+        let more = json!({"continuation_active": self.count.held > 0});
         let said = self.tools.hooks.run("Stop", more, &self.tools.cancel);
         self.tools.hook_failures(said.failed);
         let Some(why) = said.go_on.filter(|_| !self.tools.cancel.is_stopped()) else { return false };
-        *held += 1;
+        self.count.held += 1;
         self.notice(format!("Your hook asks for more: {}", one_line(&why, 200)));
         let text = format!("(From the user's hook, which runs when you finish.) {why}");
         self.push(Message::user(self.tools.redactor.clean(&text)));
@@ -1535,7 +1724,7 @@ impl Agent {
             false => "The messages after this one are the newest, word for word. Continue from there.",
         };
         self.history = vec![Message::user(format!(
-            "(Summary of the conversation so far.)\n{}\n\n{}(What the user asked, word for word, oldest first.)\n{}\n{end}",
+            "{SUMMARY}\n{}\n\n{}(What the user asked, word for word, oldest first.)\n{}\n{end}",
             reply.text().trim(),
             self.facts(),
             self.requests((limit * 4 / 10).clamp(6_000, 32_000)),
@@ -1550,6 +1739,9 @@ impl Agent {
     fn facts(&self) -> String {
         let files: Vec<String> = self.tools.touched.lock().unwrap().iter().cloned().collect();
         let mut s = String::new();
+        if self.tools.outside.load(Ordering::Relaxed) {
+            s += READ_OUTSIDE;
+        }
         if !files.is_empty() {
             let more = files.len().saturating_sub(60);
             s += &format!("Files changed: {}", names(&files[..files.len() - more]));
@@ -1627,6 +1819,17 @@ pub fn check_of(brain: &Brain, root: &Path) -> Option<String> {
     set.or_else(|| touchdown_brain::check_command(root).or_else(|| touchdown_brain::build_command(root)))
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty())
+}
+
+/// The user chose the check of this project.
+fn has_set_check(brain: &Brain) -> bool {
+    brain.dir().join("check").exists()
+}
+
+/// The own checks of the projects in a repository that only holds projects. See `docs/guide.md`.
+pub fn own_checks(brain: &Brain, root: &Path) -> Vec<String> {
+    let parts = if has_set_check(brain) { vec![] } else { folders::find(root).0 };
+    parts.into_iter().filter_map(|p| p.line).collect()
 }
 
 /// Answers a question about the work without becoming part of it. Can run while the agent works.

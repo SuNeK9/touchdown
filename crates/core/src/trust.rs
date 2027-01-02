@@ -199,6 +199,13 @@ impl Trust<'_> {
         !print.is_empty() && self.all().get(name).is_some_and(|p| p == print)
     }
 
+    /// Takes back what `open_check` and `open_own_check` stand for in this project.
+    pub fn forget_checks(&self, root: &Path) -> Result<()> {
+        let (mut all, name) = (self.all(), open_check(root));
+        all.retain(|k, _| *k != name && !k.starts_with(&format!("{name}\n")));
+        self.0.write_private("trust.json", &serde_json::to_string_pretty(&all).unwrap())
+    }
+
     pub fn set(&self, name: &str, print: Option<&str>) -> Result<()> {
         if print == Some("") {
             return Err(TOO_MUCH.into());
@@ -216,6 +223,11 @@ impl Trust<'_> {
 /// It goes with the text of the command.
 pub fn open_check(root: &Path) -> String {
     format!("open-check:{}", root.display())
+}
+
+/// The same for the own check of one project in a repository with several: each command counts by itself.
+pub fn open_own_check(root: &Path, line: &str) -> String {
+    format!("{}\n{line}", open_check(root))
 }
 
 /// Files whose text goes into the agent's own instructions.

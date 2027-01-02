@@ -19,7 +19,7 @@ Three connections are ready to use. Type `/apps`, choose one, read what it sets 
 
 Blender, HyperFrames and ffmpeg are other people's projects. We are not partners with them, and nothing of theirs is part of Touchdown. Touchdown does not install programs. If one is missing, it says which and where to get it, and changes nothing.
 
-**Blender.** The tool server runs outside the sandbox. It starts when you agree, and then with every start of Touchdown. The code that the agent sends to Blender can read, change and delete your files and use the internet, so save your work first and look at what you approve. The connection turns on the server's own check of that code. It is a help, not a sandbox. While Blender listens, any program on your computer can send it code. Two steps are left to you, once: run `sh ~/.config/touchdown/apps/blender/install-addon` in a terminal, then turn on "MCP for Blender" in Blender under Edit > Preferences > Add-ons. If Blender was never used, the first step starts it for a moment without a window, so that it makes its folder for add-ons. The server also offers paid services of its own, such as rendering in the cloud. You need none of them.
+**Blender.** The tool server runs outside the sandbox. It starts when you agree, and then with every start of Touchdown. The code that the agent sends to Blender can read, change and delete your files and use the internet, so save your work first and look at what you approve. The connection turns on the server's own check of that code. It is a help, not a sandbox. While Blender listens, any program on your computer can send it code. Blender has to stay open with its window: the server's add-on does not work in a Blender that runs in the background (`blender -b`). The server waits up to 180 seconds for an answer from Blender, so ask the agent to render a longer clip in parts, for example 50 frames at a time. Two steps are left to you, once: run `sh ~/.config/touchdown/apps/blender/install-addon` in a terminal, then turn on "MCP for Blender" in Blender under Edit > Preferences > Add-ons. If Blender was never used, the first step starts it for a moment without a window, so that it makes its folder for add-ons. The server also offers paid services of its own, such as rendering in the cloud. You need none of them.
 
 The server, the packages it needs and a Python of its own are kept in `~/.config/touchdown/apps/blender`, and removing the connection removes that folder. What the server keeps elsewhere stays: a random number in a folder called `BlenderMCP`, where your system keeps the settings of programs. The usual place of uv, `~/.cache/uv`, is not used: before 0.11.1, commands in the sandbox could change what is in there, and this server runs outside. What your terminal says about Python and uv, such as `PYTHONPATH` or `UV_INDEX_URL`, does not count for this server, because it could lead to code of a project. If you need another package index, write it into uv's own settings, `~/.config/uv/uv.toml`. For a similar reason Touchdown does not use a `uvx`, Node.js, git or ffmpeg from your project, from a Python environment, or from another place that the sandbox lets commands write. It also does not use the `uvx` of mise, asdf, aqua and other version managers: a file in a project can choose what that one starts.
 
@@ -39,7 +39,7 @@ A skill teaches the agent how to do something. To add one, paste what you found 
 npx skills add owner/repo
 ```
 
-Or give a link and say what it is: "add this skill: https://github.com/owner/repo/tree/main/skills/pdf". Touchdown shows you what is in it and asks once. You can use the skill straight away, in the same conversation.
+Or give a link and say what it is: "add this skill: https://github.com/owner/repo/tree/main/skills/pdf". Touchdown shows you what is in it and asks before it adds it. If the agent comes up with an address that you did not type, that address is checked before anything is downloaded: in Auto mode by the second model, in Ask mode by you. You can use the skill straight away, in the same conversation.
 
 | | |
 |---|---|
@@ -137,7 +137,7 @@ The program gets one JSON object on stdin with `hook_event_name`, `session_id`, 
 {"decision": "deny", "reason": "Use the staging server", "additional_context": "…"}
 ```
 
-Exit code 2 also refuses, with the printed text as the reason. `matcher` is a pattern for the whole tool name, such as `shell`, `edit_file|write_file` or `read_web`. A hook has 30 seconds. It cannot allow what the safety rules forbid, and does not get your keys from the environment. A project's hooks run only after you accept them, and inside the sandbox.
+Exit code 2 also refuses, with the printed text as the reason. `"allow"`, an answer without a `decision`, or none at all lets the step go on to the safety rules. Before a step, any other decision, such as `"denied"`, stops it, and you see why. `matcher` is a pattern for the whole tool name, such as `shell`, `edit_file|write_file` or `read_web`. A hook has 30 seconds. It cannot allow what the safety rules forbid, and does not get your keys from the environment. A project's hooks run only after you accept them, and inside the sandbox.
 
 ## Plugins
 
@@ -171,4 +171,4 @@ touchdown plugin add ./word-count
 touchdown plugin add github:owner/name
 ```
 
-You see what a plugin may do before it is installed. The system sandbox enforces it: a plugin that did not ask for the internet has none. If its files change later, it turns off until you accept it again. A plugin can bring skills in a `skills/` folder. See [examples/plugins](../examples/plugins).
+You see what a plugin may do before it is installed. The system sandbox enforces it: a plugin that did not ask for the internet has none. The agent decides when to call a plugin and what to give it. Only a plugin that may change files asks you, and only in Ask mode. So one that may use the internet can send on what the agent gives it, without a question each time. Install such a plugin only if you trust it with that. If its files change later, it turns off until you accept it again. A plugin can bring skills in a `skills/` folder. See [examples/plugins](../examples/plugins).

@@ -77,6 +77,7 @@ It names no authors, and it makes no call where today's packages cannot test an 
 - **Use any model.** TensorFactory, your ChatGPT plan, OpenAI, Anthropic, Google, OpenRouter, Ollama and [more](docs/models.md). You can switch in the middle of a conversation. So far only TensorFactory is tested with the real service. The others are tested against copies of their formats, so please [tell us](https://github.com/deepvariance/touchdown/issues) if one does not work.
 - **Learn new skills.** Paste a GitHub link or an `npx skills add` line. The skill works right away, without a restart.
 - **Make images, video, speech and music** for your project. This part needs a TensorFactory key.
+- **Work with Blender, HyperFrames and video files.** Type `/apps`, choose one, read what it may do and agree once. Then ask for a 3D scene, an animated clip or a cut of your video. [What you need for each](docs/extending.md#blender-hyperframes-and-video-editing).
 - **Remember your project.** A private `.brain` folder keeps a map of the code and what you decided.
 - **Undo.** Go back to any earlier message, together with the files as they were then.
 
@@ -127,6 +128,12 @@ Touchdown collects nothing. Nothing goes to us, unless you choose TensorFactory,
 Found a bug or have an idea? [Open an issue](https://github.com/deepvariance/touchdown/issues). To change the code, pick a [good first issue](https://github.com/deepvariance/touchdown/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) and read [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems [privately](SECURITY.md).
 
 If Touchdown is useful to you, a star helps other people find it.
+
+## People who built this
+
+Twenty-four people from outside have changed Touchdown so far. Thanks to them it finds definitions in Haskell, Julia, Dart, Terraform, GraphQL, R, Solidity, PowerShell, Erlang, Nim, OCaml, F#, Fortran, Groovy, CMake, Objective-C, Verilog, Perl and Crystal, runs the tests of Crystal, Gleam, Zig, Flutter, Perl, Lua and Solidity projects, and reads the failures of RSpec, PHPUnit, Bun and test-unit.
+
+[@AnirudhC745](https://github.com/AnirudhC745), [@Ankitkumar1141](https://github.com/Ankitkumar1141), [@atharvmantri](https://github.com/atharvmantri), [@Augus1217](https://github.com/Augus1217), [@CharoenwitKunna](https://github.com/CharoenwitKunna), [@drdixit](https://github.com/drdixit), [@flaviomartil](https://github.com/flaviomartil), [@Heronurb](https://github.com/Heronurb), [@isMeeet](https://github.com/isMeeet), [@jay23606](https://github.com/jay23606), [@Kswami3](https://github.com/Kswami3), [@MeHalogen](https://github.com/MeHalogen), [@MonikaDvorackova](https://github.com/MonikaDvorackova), [@nirvagold](https://github.com/nirvagold), [@sahinlokman](https://github.com/sahinlokman), [@Saksham576](https://github.com/Saksham576), [@SaltGardenia](https://github.com/SaltGardenia), [@sar-kaar](https://github.com/sar-kaar), [@sarthakshetty94](https://github.com/sarthakshetty94), [@Siamkhan121](https://github.com/Siamkhan121), [@SuNeK9](https://github.com/SuNeK9), [@surya57596](https://github.com/surya57596), [@wndi1130-dot](https://github.com/wndi1130-dot), [@yowanda](https://github.com/yowanda), and the declared AI agent of [@CalibratedGhosts](https://github.com/CalibratedGhosts).
 
 ## License
 

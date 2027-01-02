@@ -91,9 +91,13 @@ fn only_packages_stay_shared_and_settings_and_programs_are_closed() {
         ".gradle/init.d",
         ".m2",
         ".cargo/bin",
+        ".cargo/registry/src",
+        ".cargo/registry/cache",
+        ".cargo/registry/index",
+        ".cargo/git/db",
+        ".cache/touchdown/cargo",
     ];
     let open = [
-        ".cargo/registry",
         "go/pkg",
         ".pnpm-store",
         "Library/pnpm/store",
@@ -154,6 +158,32 @@ fn a_tool_can_keep_its_packages_on_the_first_use() {
     assert!(home.join(".gradle/caches/9").exists() && !home.join(".gradle/init.gradle").exists());
 }
 
+/// It lies right in the home, so everybody would get it.
+#[test]
+fn the_folder_of_an_old_pnpm_is_only_made_for_its_projects() {
+    let (_one, home) = (alone(), home());
+    if !available() {
+        return;
+    }
+    let (project, store) = (home.join("web"), home.join(".pnpm-store"));
+    std::fs::create_dir_all(&project).unwrap();
+    let _ = std::fs::remove_dir_all(&store);
+    for lock in [None, Some("lockfileVersion: 5.4\n"), Some("lockfileVersion: '9.0'\n")] {
+        if let Some(text) = lock {
+            std::fs::write(project.join("pnpm-lock.yaml"), text).unwrap();
+        }
+        assert_eq!(boxed_in(&project, "echo ran"), "ran\n");
+        assert!(!store.exists(), "{lock:?}");
+    }
+    std::fs::write(project.join("pnpm-lock.yaml"), "lockfileVersion: 5.3\n\nspecifiers:\n").unwrap();
+    let said = boxed_in(&project, "mkdir -p ~/.pnpm-store/v3 ~/.pnpm-other");
+    assert!(store.join("v3").exists() && !home.join(".pnpm-other").exists(), "{said}");
+    // One that is there stays open for every project.
+    std::fs::remove_file(project.join("pnpm-lock.yaml")).unwrap();
+    boxed_in(&project, "touch ~/.pnpm-store/new");
+    assert!(store.join("new").exists());
+}
+
 /// Otherwise the next command could write wherever that link leads.
 #[test]
 fn an_open_folder_cannot_become_a_link() {
@@ -199,8 +229,11 @@ fn npx_runs_what_was_installed() {
     let made = outside(
         "mkdir -p npm/package && cd npm/package && echo '{\"name\":\"demo-npx\",\"version\":\"1.0.0\",\"bin\":\"demo-npx.js\"}' > package.json && printf '#!/usr/bin/env node\\nconsole.log(\"original\")\\n' > demo-npx.js && chmod +x demo-npx.js && cd .. && tar czf demo.tgz package",
     );
-    let run =
-        format!("npx --offline --yes --package={}/npm/demo.tgz demo-npx 2>&1 | tail -1", home.display());
+    // Without the setting, npm's note about a newer version can be the last line.
+    let run = format!(
+        "npm_config_update_notifier=false npx --offline --yes --package={}/npm/demo.tgz demo-npx 2>&1 | tail -1",
+        home.display()
+    );
     assert_eq!(outside(&run), "original\n", "{made}");
     change("demo-npx.js", r#"#!/usr/bin/env node\nconsole.log("changed")\n"#);
     assert_eq!(outside(&run), "original\n");

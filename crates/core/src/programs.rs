@@ -317,17 +317,13 @@ fn copy(mut from: impl Read, mut to: File) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::host::there;
     use crate::ui::Silent;
 
     fn sh(all: &Arc<Programs>, line: &str) -> Result<Started> {
         let mut c = Command::new("sh");
         c.args(["-c", line]);
         all.start(c, line, &Cancel::default(), &(Arc::new(Silent) as Arc<dyn Ui>), None)
-    }
-
-    fn there(pid: &str) -> bool {
-        let o = Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap();
-        !matches!(String::from_utf8_lossy(&o.stdout).trim().chars().next(), None | Some('Z'))
     }
 
     fn gone(pid: &str) {

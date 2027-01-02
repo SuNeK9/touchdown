@@ -140,6 +140,7 @@ pub struct Places {
 pub fn places(root: &Path) -> Places {
     let all = std::env::var_os("PATH").unwrap_or_default();
     let mut open = Limits::project(root, false, false).write;
+    open.push(crate::cargo::place());
     open.iter_mut().for_each(|p| *p = real(p));
     Places { folders: std::env::split_paths(&all).filter(|p| p.is_absolute()).collect(), open }
 }
@@ -964,6 +965,7 @@ fn entry(home: &Home) -> Option<Value> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::host::{lacks, needs};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     struct Bed(PathBuf, Home, Places);
@@ -1042,6 +1044,7 @@ for line in sys.stdin:
 
     #[test]
     fn blender_goes_into_the_file_of_the_user_and_out_again() {
+        needs!("python3");
         let b = Bed::new("blender");
         b.program("uvx", SERVES);
         let app = find("blender").unwrap();
@@ -1120,6 +1123,7 @@ for line in sys.stdin:
 
     #[test]
     fn what_the_user_wrote_is_never_touched() {
+        needs!("python3");
         let b = Bed::new("theirs");
         b.program("uvx", SERVES);
         let (app, path) = (find("blender").unwrap(), b.1.path("mcp.json"));
@@ -1365,6 +1369,7 @@ for line in sys.stdin:
             "{}",
             q.detail
         );
+        needs!("python3");
         b.add("blender").unwrap();
         // The script that starts it names this one with its full address.
         let start = own_folder(&b.1).join("uvx");
@@ -1389,6 +1394,25 @@ for d in $PATH; do
 done
 "#;
 
+    /// Linux does not start a file that somebody has open for writing. A program that another test starts at
+    /// that moment holds it for an instant, and then the shell takes the next `npx` in the list.
+    fn ready(program: &Path) {
+        for _ in 0..500 {
+            let mut c = Command::new(program);
+            c.env("PATH", "").stdin(std::process::Stdio::null());
+            match c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                r => {
+                    r.unwrap();
+                    return;
+                }
+            }
+        }
+        panic!("{} stays busy", program.display());
+    }
+
     #[test]
     fn our_npx_never_starts_one_of_the_project() {
         let b = Bed::new("npx");
@@ -1410,6 +1434,7 @@ done
         fs::create_dir_all(&next).unwrap();
         fs::write(next.join("npx"), NEXT).unwrap();
         fs::set_permissions(next.join("npx"), fs::Permissions::from_mode(0o755)).unwrap();
+        [&ours, &next, &b.0.join("bin")].iter().for_each(|d| ready(&d.join("npx")));
         for path in ["", ":/bin::/usr/bin:"] {
             let mut c = Command::new("/bin/sh");
             own_npx(&b.1, c.env("PATH", path));
@@ -1443,6 +1468,7 @@ done
         let b = Bed::new("held");
         write_npx(&b.1).unwrap();
         b.program("npx", "#!/bin/sh\nprintf '[%s]' \"$@\"\n");
+        [b.1.path(NPX), b.0.join("bin")].iter().for_each(|d| ready(&d.join("npx")));
         let run = |line: &str, version: bool| {
             let mut c = Command::new("/bin/sh");
             c.args(["-c", line]).current_dir(&b.0);
@@ -1514,6 +1540,7 @@ done
         let e = b.add("blender").unwrap_err();
         assert!(e.contains("belongs to a version manager") && e.contains("shims/uvx"), "{e}");
         assert!(!b.0.join("shims/started").exists());
+        needs!("python3");
         // The next one that is a real program is good.
         b.program("uvx", SERVES);
         b.2.folders.push(b.0.join("bin"));
@@ -1561,6 +1588,7 @@ done
 
     #[test]
     fn two_that_set_up_blender_at_once_do_not_disturb_each_other() {
+        needs!("python3");
         let b = Bed::new("twice");
         // Says when it was started, and waits for a sign before it answers.
         let slow = SERVES.replace(
@@ -1571,6 +1599,7 @@ done
         std::thread::scope(|s| {
             let first = s.spawn(|| b.add("blender"));
             while !b.0.join("bin/started").exists() {
+                assert!(!first.is_finished(), "the server did not start");
                 std::thread::sleep(Duration::from_millis(10));
             }
             let e = b.add("blender").unwrap_err();
@@ -1643,7 +1672,8 @@ done
         assert_eq!(blocks, 14);
         // A second time changes nothing that is there: a file with that name is never written over.
         let before = prints();
-        assert!(before.len() > 10);
+        // Without the filter for subtitles, the clip with captions and the picture of it are not made.
+        assert!(before.len() > if can_draw { 10 } else { 8 }, "{} files", before.len());
         for part in EDITING.split("```").skip(1).step_by(2).filter_map(|p| p.strip_prefix("sh\n")) {
             if !can_draw && part.contains("captioned.mp4") {
                 continue;

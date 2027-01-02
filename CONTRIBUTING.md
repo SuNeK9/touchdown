@@ -18,7 +18,9 @@ You may use a coding agent. Read and understand every line before you send it, a
 
 ## Set up
 
-You need [Rust](https://rustup.rs) 1.88 or newer, git and a C compiler. On a Mac, `xcode-select --install` brings git and the compiler. On Debian and Ubuntu: `sudo apt install git build-essential bubblewrap`.
+You need [Rust](https://rustup.rs) 1.88 or newer, git and a C compiler. On a Mac, `xcode-select --install` brings git and the compiler. On Debian and Ubuntu: `sudo apt install git build-essential bubblewrap python3`. Some tests need python3. Without it they are skipped, and `cargo test` names each of them.
+
+On Windows, please work [in WSL](docs/windows.md). Without it, most of Touchdown does not build. The crate `touchdown-brain` does, and that is enough for tasks that end with `cargo test -p touchdown-brain`. One test there, `detects_more_test_tools`, fails on Windows because of the `\\` in a path. Write in the pull request what you ran, and our checks on GitHub run the rest.
 
 ```sh
 cargo build

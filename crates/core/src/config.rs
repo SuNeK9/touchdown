@@ -139,6 +139,11 @@ impl Home {
         found.filter(|k| !k.trim().is_empty()).map(Secret::new)
     }
 
+    /// The providers with a key in our own file. Not the keys.
+    pub fn saved_keys(&self) -> Vec<String> {
+        self.keys().into_keys().collect()
+    }
+
     pub fn save_key(&self, provider: &str, key: Option<&Secret>) -> Result<()> {
         // Never written over when they cannot be read: that would lose every key in it.
         let path = self.path("keys.toml");
@@ -261,9 +266,9 @@ pub struct ProviderConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
     /// Dollars per million tokens, if you want costs counted.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "read_price")]
     pub input_price: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "read_price")]
     pub output_price: Option<f64>,
 }
 
@@ -274,10 +279,12 @@ pub struct Config {
     pub model: String,
     pub mode: Mode,
     /// A session stops and asks at this many dollars.
+    #[serde(deserialize_with = "read_amount")]
     pub spend_limit_usd: f64,
     /// How many times a failing check is sent back to the model.
     pub max_fix_rounds: u32,
     /// The check is stopped after this many minutes.
+    #[serde(deserialize_with = "read_amount")]
     pub check_minutes: f64,
     /// How long models think.
     #[serde(skip_serializing_if = "Think::is_auto")]
@@ -381,13 +388,44 @@ impl Default for Config {
     }
 }
 
+/// An amount such as dollars or minutes: neither below zero, nor endless, nor `nan`, which is never above a limit.
+pub fn amount(text: &str) -> Option<f64> {
+    text.parse().ok().filter(|n| is_amount(*n))
+}
+
+fn is_amount(n: f64) -> bool {
+    n.is_finite() && n >= 0.0
+}
+
+fn read_amount<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f64, D::Error> {
+    let n = f64::deserialize(d)?;
+    is_amount(n).then_some(n).ok_or_else(|| serde::de::Error::custom("this has to be a number, 0 or more"))
+}
+
+fn read_price<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<f64>, D::Error> {
+    read_amount(d).map(Some)
+}
+
+/// The text of a file with settings, or `None` if there is none. One that is there and cannot be read is an
+/// error: as an empty one it would drop rules in silence, and the next save would replace it.
+pub(crate) fn settings(path: &Path) -> Result<Option<String>> {
+    match fs::read(path) {
+        Ok(b) => String::from_utf8(b).map(Some).map_err(|e| {
+            let good = &e.as_bytes()[..e.utf8_error().valid_up_to()];
+            let line = good.iter().filter(|b| **b == b'\n').count() + 1;
+            format!("{} has a mistake: line {line} is not plain text (UTF-8).", path.display())
+        }),
+        // A link that leads nowhere is not the same as no file.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => Ok(None),
+        Err(e) => Err(format!("{} cannot be read: {e}. Correct it or move it away.", path.display())),
+    }
+}
+
 impl Config {
     pub fn load(home: &Home) -> Result<Config> {
-        match fs::read_to_string(home.path("config.toml")) {
-            Ok(t) => toml::from_str(&t)
-                .map_err(|e| format!("{} has a mistake: {e}", home.path("config.toml").display())),
-            Err(_) => Ok(Config::default()),
-        }
+        let path = home.path("config.toml");
+        let Some(t) = settings(&path)? else { return Ok(Config::default()) };
+        toml::from_str(&t).map_err(|e| format!("{} has a mistake: {e}", path.display()))
     }
 
     pub fn save(&self, home: &Home) -> Result<()> {

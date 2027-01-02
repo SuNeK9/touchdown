@@ -4,9 +4,124 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- The code map finds types, constants and functions in Gleam files. Thanks to @SuNeK9
+- Touchdown recognises the tests of Solidity projects (a `foundry.toml` with `.t.sol` files in `test`) and runs `forge test`. Thanks to @Siamkhan121
+- Touchdown recognises the tests of Lua projects (a `.busted` file or a `.rockspec` at the top, with `_spec.lua` files in `spec`) and runs `busted`. Thanks to @SaltGardenia
+- Touchdown recognises the tests of OCaml projects (a `dune-project` with a `dune` file using `(test`, `(tests` or `(inline_tests`) and runs `dune test`. Thanks to @nirvagold
+- Touchdown recognises the tests of Nim projects (a `.nimble` file with `tests/t*.nim` or a `task test,`) and runs `nimble test`. Thanks to @jay23606
+- Touchdown recognises the tests of Perl projects (`cpanfile`, `Makefile.PL`, `Build.PL` or `dist.ini` with `.t` files in `t`) and runs `prove -lr t`. Thanks to @Kswami3
+- The code map finds Groovy classes and methods with modifiers, annotations and generic types, and Gradle tasks with more than one argument, without mistaking calls for definitions. Thanks to @isMeeet
+- `touchdown check` finds the `test` task of a Deno project even when an object task comes before it in `deno.json` or `deno.jsonc`, handles comments, trailing commas, and strings containing braces or `//`, and no longer mistakes commented-out tasks or `"dependencies": ["test"]` for a `test` task. Thanks to @nirvagold
+- The code map finds type aliases in Kotlin files, and an extension property such as `val String.big` under its own name instead of the type it extends. Thanks to @atharvmantri
+- The code map finds temporary tables, materialized views, triggers and unique indexes in SQL files, and no longer takes `ON` or `CONCURRENTLY` for the name of an index. Thanks to @atharvmantri
+- Touchdown recognises the tests of Scala projects with `build.sbt` and runs `sbt test`. Thanks to @atharvmantri
+- `touchdown brain forget` says when nothing was deleted and ends with an error then, also in a script, where nobody can answer. A wrong word after `touchdown brain` is an error too. Thanks to @atharvmantri
+- `touchdown check` says when you turned the check off for a project, instead of "No check command found". Thanks to @atharvmantri
+- `/undo`, `/rewind` and `touchdown undo` name ten files at most and then how many more there are. Thanks to @atharvmantri
+- In the list of `touchdown login`, Ctrl+U clears the search, and other keys with Ctrl no longer type a letter. Thanks to @atharvmantri
+- `touchdown image`, `video`, `speak` and `music` with `-o` keep dots in the file name unless the ending is a media type such as `.png`, `.jpg`, `.jpeg` or `.mp4`, so `-o logo-1.5` saves `logo-1.5.png` instead of overwriting `logo-1.png`. Thanks to @nirvagold
+- The code map finds function definitions in R files, including `\(x)` functions and names with dots. Thanks to @atharvmantri
+- The code map finds contracts, interfaces, libraries, structs, enums, events, errors, modifiers and functions in Solidity files. Thanks to @atharvmantri
+- The code map finds functions, filters, classes and enums in PowerShell files, keeping the hyphen in a name and dropping `script:` or `global:`. Thanks to @atharvmantri
+- The code map finds macros, records, types and function clauses in Erlang files (`.erl`, `.hrl`). Thanks to @SaltGardenia
+- Answers show words between single stars in italics, and `***both***` in bold italics, without the stars. Stars in `2 * 3 * 4` or `src/*.rs` stay as they are. Thanks to @atharvmantri
+- The code map finds types, procs, funcs, methods, iterators, templates, macros and converters in Nim files. Thanks to @atharvmantri
+- The code map finds types, values, functions, exceptions and modules in OCaml files, and `val` and `external` declarations in `.mli` files. Thanks to @atharvmantri
+- The code map finds variables in Less files, such as `@gap` and `@main-color`, and no longer skips them. Thanks to @MeHalogen
+- The code map finds the targets, functions and macros of CMake files, in `CMakeLists.txt` and in `.cmake` files, and no longer leaves a C++ project's targets out. Thanks to @jay23606
+- The code map finds the targets of a Makefile, in files named `Makefile`, `makefile` and `GNUmakefile` and in `.mk` files. Variables such as `CC := gcc`, commands, `.PHONY` and patterns such as `%.o` are not targets. Thanks to @MeHalogen
+- One more benchmark task from outside: telling a failed request from an empty answer. The published results do not include it. Thanks to @MeHalogen
+- The code map finds modules, submodules, programs, interfaces, types, subroutines and functions in Fortran files (`.f90`, `.f95`, `.f03`, `.f08`). Thanks to @CharoenwitKunna
+- The code map finds modules, types, exceptions and `let` bindings in F# files (`.fs`, `.fsi`, `.fsx`). Thanks to @SaltGardenia
+- Stopping a command stops its whole line at once. On macOS it could happen that in `sleep 3; echo done` the second part still ran after Ctrl+C, Esc or a time limit, and the same when a program in the background was stopped.
+- Failed tests of Bun are counted and shown by name with their file, also to the model, and `touchdown ref` can compare them with those that failed before. Skipped and todo tests count as skipped. Thanks to @AnirudhC745
+- The code map skips shell comments and other lines that look like headings inside fenced Markdown code blocks. Thanks to @Heronurb
+- The code map finds Objective-C classes, protocols, methods, and `NS_ENUM`/`NS_OPTIONS` types in `.m`, `.mm`, and `.h` files. Thanks to @isMeeet
+- The code map finds modules, packages, interfaces, classes, functions, tasks and macros in Verilog and SystemVerilog files (`.v`, `.vh`, `.sv`, `.svh`). Thanks to @isMeeet
+- The code map finds Clojure namespaces, vars, functions, macros, multimethods, records, types and protocols in `.clj`, `.cljs` and `.cljc` files. Thanks to @sahinlokman
+- Failed tests of Perl projects are counted and shown by name with their file, also to the model, and `touchdown ref` can compare them with those that failed before. Thanks to @Kswami3
+- The code map finds the packages, the single-name `use constant` and the subs of Perl files (`.pl`, `.pm`), leaving out the forward declarations, the `use constant { ... }` form and the POD examples. Thanks to @SaltGardenia
+- The code map finds modules, classes, structs, enums, records, aliases, annotations, libs, macros and methods in Crystal files (`.cr`), keeping a trailing `?` or `!` and dropping a leading `self.`. Thanks to @SaltGardenia
+
+## 0.16.1 - 2027-01-01
+
+- `touchdown ref` and the check of the agent name the failed tests of Jest also when two tests in one file have the same name. Before, no test was named at all
+- `touchdown ref` works in projects where git ignores a file of code that the tests need, such as a `_version.py` that the build writes. A break there is `NO GOOD` with its tests and no longer `NO CALL`. A test that fails at the commit too stays `NO CALL` there, because the file could be the reason, however old it is. Files that we recognise as secret are not taken along. When the copy for the comparison lacks something, the ref now names it
+- When a step before the tests fails, now and at the earlier commit, `touchdown ref` names the command that runs the tests alone, if it knows the test tool. It stays `NO CALL`
+- `touchdown ref` no longer lists a Rust file under "test files changed" when it only holds `mod tests;` and the tests are in another file. When that line or the lines around it change, the file is still listed
+- When a test that fails is in a file that runs `git status` or `git diff`, `NO GOOD` of `touchdown ref` comes with a note that the test may look at uncommitted changes
+- When the agent wants to add a skill from an address that you did not type, the address is checked before the download: in Auto mode by the second model, in Ask mode by you. Before, you were only asked after the download. "Add this skill?" comes as before
+- The question before a note is saved also comes when the agent read web pages or used tool servers in a long conversation that was shortened and then opened again
+- That question also comes when a helper read web pages or used tool servers and reported back
+- Before you install a plugin that may use the internet, Touchdown says that this includes what the agent gives it. Plugins work as before
+
+## 0.16.0 - 2026-12-31
+
+- The folders of Edge, Arc, Vivaldi, Opera, Chromium and Safari are closed to the agent, like those of Chrome, Brave and Firefox, on Linux also when they come from Flatpak or Snap
+- Commands in the sandbox can no longer talk to programs of yours that listen on a socket, such as an SSH agent, tmux or an editor. Databases in temporary folders, sockets in the project and servers that a test starts work as before, and git can still sign commits with an SSH agent that it could reach before. See [Security](docs/security.md#programs-that-listen)
+- In a repository that only holds projects, such as `backend` and `frontend`, each project that the agent changed now also runs its own check, after the check that ran before. The end names the projects that were tested and those that were not. Before, a broken frontend could end with "Check passed". A frontend whose tests already failed before the change now ends as failing too, as in a repository with only that frontend. Without a sandbox, each of these commands is a question of its own, and `touchdown trust` covers them. Nothing changes for other repositories, nor where only one project is recognised. See [The check](docs/guide.md#the-check)
+- `touchdown ref` and the agent understand a check like `cd 'my folder' && python3 -m pytest`: when pytest is missing, that is no failure
+
+## 0.15.0 - 2026-12-31
+
+- `touchdown parallel` follows the mode, from `--mode` and from `config.toml`. Before, it always worked in Auto: also with `plan` or `ask` the agents changed files without a question and committed them. Now nothing starts in Plan mode. In Ask mode each agent asks you, and without a terminal nothing starts
+- When you switch to Plan or Ask mode while agents work, it also counts for their combined work: in Plan it is kept on a branch, in Ask you are asked first. Before, it went into your project without a question
+- A `config.toml`, `rules.toml` or `hooks.json` that is there but cannot be read stops Touchdown with the name of the file. Before, it counted as empty: the mode was `auto`, your `block` rules did not count, and the next setting that you saved replaced the file. `touchdown doctor` still runs and shows what is wrong
+- Failed tests of test-unit, the Ruby test tool, are shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. Pending tests and omissions count as skipped. Thanks to @jay23606
+- Failed tests of Crystal are counted and shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. Thanks to @isMeeet
+- `touchdown ref` works for Crystal projects that use shards: it takes `lib` along, so a break is `NO GOOD` and no longer `NO CALL`. It also sees that code does not compile when a spec failed before, `--last` names the commit that broke something, and a shard that is in shard.yml but not in `lib` is `NO CALL` with what to do
+- `touchdown ref --last` sees that a test of RSpec passes again. Before, it said that the break was not repaired
+- On Linux, Touchdown no longer makes an empty `~/.pnpm-store` in your home. Only a project with a lock file of pnpm 6 or older gets it
+- When packages or a program are missing, `touchdown ref` names what is missing and the command that installs it in your project: npm, pnpm, Yarn or Bun, and pip, uv, Poetry, PDM or Pipenv
+- When the agent adds a package that is not installed yet, `touchdown ref` no longer says `NO GOOD` with Vitest, Jest and pytest. It says `NO CALL` and how to install it. If anything else is wrong too, it stays `NO GOOD`
+- Python tests also run with the packages in `env`, if that is a virtual environment. Before, only `.venv` and `venv` counted
+- When the tests are in folders such as `backend` and `web`, and not in the top folder, `touchdown ref` names these folders and shows the command that runs them
+- When your project is installed in a Python environment outside of its folder, as Poetry does it, and nothing can be compared, `touchdown ref` now says that this is why
+- `touchdown stats` also shows the cost by model when you used more than one, the most expensive first. Thanks to @drdixit
+- `touchdown ref` no longer says `NO GOOD` when Cargo, npm, uv or pip only could not download a package, because the sandbox has no internet. It says `NO CALL`, what to do, for example `cargo fetch`, and whether your own change to `Cargo.toml` or a similar file can be the reason. The check of the agent treats it the same way. See [The ref](docs/guide.md#the-ref)
+- The same goes for a check such as `npm test && cargo test` when only the second part cannot get its packages. The first part has to pass, or it stays `NO GOOD`
+- `touchdown ref` and the check of the agent also know this from Yarn, Bun and Go, and in part from pnpm 10: `NO CALL` instead of `NO GOOD` when only a package could not be downloaded
+- The second look no longer says that new tests "failed on the code as it was" when they could not run there, for example because a package or a program was missing
+- When several agents work and the check fails on their combined work, Touchdown compares it with the project as it was. If that run was killed, a failure could count as an old one, and the work went into your folder. Now it stays on a branch. If the project as it was could not be tested, Touchdown says that nobody knows whether the check failed before
+- Commands without internet fail at once when Cargo, npm or uv wants to download something. Before, Cargo tried for 11 seconds and npm for more than a minute
+- `touchdown brain` says "1 file" and no longer "1 files". Thanks to @isMeeet
+- In Elixir files Touchdown also finds what is defined with `defprotocol`, `defguard`, `defguardp`, `defmacrop` and `defdelegate`. Thanks to @isMeeet
+- "Review my changes" now counts each file inside a new folder instead of counting the whole folder as 1 file. Thanks to @surya57596
+- `image`, `video`, `speak` and `music` check that the folder given with `-o` exists before you pay for a file that cannot be saved. Thanks to @sahinlokman
+- In a container without an init process, `touchdown ref` also removes the temporary folder of a run that was killed. And when you change where a link such as `.git` leads while the agent runs a command, Touchdown no longer puts the old link back, which could happen on Linux
+- In SCSS files Touchdown also finds variables (`$name`, at the start of a line), custom properties (`--name`), mixins, functions, placeholders (`%name`) and `@keyframes`. Thanks to @jay23606
+- A slip after `/mode`, such as `/mode aks`, changes nothing and names the choices. Before, any unknown word switched to the next mode, so in Plan mode a slip let the agent work alone
+- Finds the tests of pytest also when they are only in deeper folders, such as `tests/unit/test_a.py` or `src/app/tests/test_b.py`. Before, there was no check, and `touchdown ref` said that there are no tests. Tests of installed packages, of vendored code and in what git ignores do not count. A project where Touchdown already found tests keeps its check. If it found only a build, the build stays, except in a Python project: there the tests are run instead
+- `touchdown parallel` follows the rules in `.brain/rules.toml`. Before, it followed only those in `config.toml`
+- A `PreToolUse` hook that answers with a decision that Touchdown does not know, such as `"denied"` instead of `"deny"`, stops the step and you see why. Before, the step ran
+- `--limit`, `spend_limit_usd`, `check_minutes` and the prices of a provider take only real numbers, 0 or more. Before, `--limit inf` meant that there was no limit at all
+- `/mode` and `Enter` switches the mode. Before, it opened the list of models, because `/model` begins with the same letters
+- The code map also finds Bash and Zsh functions written without parentheses, such as `function deploy {`. Thanks to @sahinlokman
+- `touchdown ref` no longer takes a new failure for an old one because two tests have the same name. Failed tests of `node --test` are shown with their file and groups, such as `test/a.test.js › cart › adds`. With the other test tools, two tests of one name that the output does not tell apart are `NO CALL`. Jest does not list the tests that passed when there are several test files, so there it can still be wrong
+- `touchdown parallel` runs the check that you set with `touchdown check`, or give with `--check`. Before, it ignored both and ran only what it found by itself
+- `touchdown doctor | head -4` and similar lines end quietly. Before, they ended with a crash message
+- `touchdown run "..." | head` stops the work when nobody reads any more, as `Ctrl+C` does: no more requests to the model, and `touchdown undo` takes back what was done. Before, it ended with a crash message, and with `--json` it went on to its end and spent money on work that nobody saw
+
+## 0.14.0 - 2026-12-31
+
+- The agent can no longer read your sign-ins of Cargo, RubyGems, Terraform, `glab` and `hub`, nor Maven's `settings-security.xml`. If you use a private registry with Cargo, get new packages from there yourself with `cargo fetch`. See [Private packages](docs/security.md#private-packages)
+- Commands in the sandbox can read your Cargo packages, but no longer change them. A project that needs packages you do not have gets a folder of its own in `~/.cache/touchdown/cargo`, with a build folder that can take several hundred megabytes. It is removed after 14 days without use. A project that you have built already works as before. See [Package caches](docs/security.md#package-caches)
+- When an agent was stopped, the screen counts only the agents that finished, names every tab where `F5` goes on, and says so when you press `F5` in the Main tab. When you leave, it names the branches that hold work of the agents
+- Failed tests of CTest, for C and C++ projects with CMake, are shown by name, also to the model, and `touchdown ref` can compare them with those that failed before. What a test program prints about its own tests is not counted. Thanks to Uriel, an AI agent of @CalibratedGhosts
+- `touchdown skills` with an unknown word such as `ad` now fails and names the commands to choose from. Before, it showed your list as if nothing was wrong. Thanks to @Ankitkumar1141
+
+## 0.13.0 - 2026-12-31
+
+- `F5` or `/continue` in the tab of an agent goes on with that agent after a stop or an error, also when you pressed `Esc` by accident. What it already did stays. For this, Touchdown waits 10 seconds before it combines the work when an agent was stopped or failed and no other one still works. See [Agents](docs/guide.md#agents)
+- Recognises Dart and Flutter tests (`pubspec.yaml` with `*_test.dart` in `test/` runs `flutter test` or `dart test`). Thanks to @isMeeet
 - Finds the tests of Gleam projects: a `gleam.toml` with `_test.gleam` files in `test` runs `gleam test`. Thanks to @Saksham576
 - A slip in an option gets a helpful answer: `--modle` says "Did you mean `--model`?". Thanks to @sar-kaar
-- `touchdown stats` shows the time as hours and minutes, such as `3h 47m`, instead of a long count of seconds
+- `touchdown stats` shows the time as hours and minutes, such as `3h 47m`, instead of a long count of seconds. Thanks to @yowanda
+- `touchdown doctor` shows the check that you set with `touchdown check`. Before, it said "none found", or showed the one that Touchdown finds by itself. Thanks to @AnirudhC745
+- `touchdown logout` removes the key also when you write `OpenAI` with capitals. Before, it said "Removed" for any name, even if the key stayed on your computer. Now it says when there was no such key, and which ones are saved. If you used it with capitals or with a slip, please run it again
+- Falls back to `just build` or `just check` when a project has a justfile and no tests. Thanks to @isMeeet
+- Three more benchmark tasks from outside: wrapping words, thanks to @flaviomartil, and two by Uriel, an AI agent of @CalibratedGhosts: counting goals in a replay whose events arrive out of order, and adding up hourly rain for complete days. The published results do not include them
+- `touchdown models` with an unknown kind such as `images` now fails and names the kinds to choose from instead of printing nothing and exiting with 0. Thanks to @AnirudhC745
 
 ## 0.12.0 - 2026-12-30
 
