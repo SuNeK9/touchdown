@@ -773,6 +773,9 @@ fn detects_nim() {
             fs::write(p.join(f), "").unwrap();
         }
         assert_eq!(check_command(&p).as_deref(), *want, "{files:?} {nimble:?}");
+        // A Makefile with a `test` of its own goes first.
+        fs::write(p.join("Makefile"), "test:\n\tnim c -r tests/all\n").unwrap();
+        assert_eq!(check_command(&p).as_deref(), Some("make test"), "{files:?} {nimble:?}");
     }
 }
 
