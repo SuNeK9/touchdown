@@ -364,6 +364,25 @@ fn haskell_field(line: &str, in_record: &mut bool) -> bool {
     inside
 }
 
+/// A closing fence must use the opening character at least as many times, with no info string. Backticks with another
+/// backtick later in the line are code within a sentence and open nothing.
+fn markdown_code(line: &str, fence: &mut Option<(char, usize)>) -> bool {
+    let line = line.trim();
+    if let Some((marker, width)) = *fence {
+        if line.len() >= width && line.chars().all(|c| c == marker) {
+            *fence = None;
+        }
+        return true;
+    }
+    let Some(marker @ ('`' | '~')) = line.chars().next() else { return false };
+    let width = line.chars().take_while(|&c| c == marker).count();
+    if width < 3 || marker == '`' && line[width..].contains('`') {
+        return false;
+    }
+    *fence = Some((marker, width));
+    true
+}
+
 pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
     let Some(i) = rule_for(path) else { return vec![] };
     let rules = compiled(i);
@@ -372,7 +391,12 @@ pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
     // The lines around the current one, going by indentation, and whether each opens a block of members.
     let mut around: Vec<(usize, bool)> = vec![];
     let mut in_record = false;
+    let markdown = RULES[i].name == "Markdown";
+    let mut fence = None;
     for (n, line) in lines.iter().enumerate() {
+        if markdown && markdown_code(line, &mut fence) {
+            continue;
+        }
         if RULES[i].name == "Haskell" && haskell_field(line, &mut in_record) {
             continue;
         }
@@ -392,8 +416,7 @@ pub(crate) fn definitions(path: &Path, text: &str) -> Vec<Definition> {
         }
         let found = found.or_else(|| method(rules.method.as_ref()?, &lines[n..]));
         // Go can name several things in one line; a heading may simply contain a comma.
-        let one = RULES[i].name == "Markdown";
-        for name in found.into_iter().flat_map(|f| f.split(|c| c == ',' && !one)).map(str::trim) {
+        for name in found.into_iter().flat_map(|f| f.split(|c| c == ',' && !markdown)).map(str::trim) {
             if !NOT_NAMES.contains(&name) {
                 out.push(Definition { name: name.to_string(), line: n as u32 + 1 });
             }
@@ -408,6 +431,20 @@ mod tests {
 
     fn names(file: &str, text: &str) -> Vec<String> {
         definitions(Path::new(file), text).into_iter().map(|d| d.name).collect()
+    }
+
+    #[test]
+    fn markdown() {
+        let text = "# Shop\n```sh\n# Install\n```\n## Usage";
+        assert_eq!(names("a.md", text), ["Shop", "Usage"]);
+        assert_eq!(definitions(Path::new("a.md"), text)[1].line, 5);
+
+        let nested = "  ~~~~sh\n# First\n~~~\n# Short\n````\n# Other\n~~~~ text\n# Extra\n~~~~~\n# End";
+        assert_eq!(names("a.mdx", nested), ["End"]);
+        assert_eq!(names("a.md", "~~\n# Outside\n```\n# Hidden"), ["Outside"]);
+        assert_eq!(names("a.md", "````\n```\n# Inside\n````\n# One, two"), ["One, two"]);
+        assert_eq!(names("a.md", "# Setup\n```npm ci``` comes first\n# Usage"), ["Setup", "Usage"]);
+        assert_eq!(names("a.py", "# Comment\n```\ndef work():\n    pass"), ["work"]);
     }
 
     #[test]

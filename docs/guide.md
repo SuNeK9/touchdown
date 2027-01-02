@@ -410,6 +410,8 @@ In shell scripts (`.sh`, `.bash`, `.zsh`), the code map finds functions written 
 
 In Haskell files (`.hs`), the code map finds `data`, `newtype`, `type` and `class` declarations. It finds functions by their type signatures at the start of a line, such as `total :: Cart -> Total`.
 
+In Markdown files (`.md`, `.mdx`), the code map skips headings inside code blocks fenced with backticks or tildes. A shell comment inside a block does not show up as a heading.
+
 `touchdown brain` shows what models are told. `touchdown brain forget` deletes it all. Secrets are never written there.
 
 ## Your own rules
