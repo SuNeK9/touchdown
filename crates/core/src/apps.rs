@@ -1672,7 +1672,8 @@ done
         assert_eq!(blocks, 14);
         // A second time changes nothing that is there: a file with that name is never written over.
         let before = prints();
-        assert!(before.len() > 10);
+        // Without the filter for subtitles, the clip with captions and the picture of it are not made.
+        assert!(before.len() > if can_draw { 10 } else { 8 }, "{} files", before.len());
         for part in EDITING.split("```").skip(1).step_by(2).filter_map(|p| p.strip_prefix("sh\n")) {
             if !can_draw && part.contains("captioned.mp4") {
                 continue;

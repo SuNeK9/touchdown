@@ -978,6 +978,9 @@ mod tests {
     fn container_services_are_out_of_reach() {
         let system = PathBuf::from("/var/run/docker.sock");
         let _own = UnixListener::bind(&system).ok();
+        // Not the whole temp folder: other tests delete files there while the sandbox starts.
+        let d = std::env::temp_dir().join(format!("td-doors-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
         for door in [system, user_home().join(".docker/run/docker.sock")] {
             if !available() || UnixStream::connect(&door).is_err() {
                 eprintln!("nothing answers at {}", door.display());
@@ -986,7 +989,7 @@ mod tests {
             let py = "import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])";
             let argv = ["python3", "-c", py, &door.to_string_lossy()].map(String::from);
             for network in [false, true] {
-                let limits = Limits::project(&std::env::temp_dir(), network, true);
+                let limits = Limits::project(&d, network, true);
                 let o = wrap(&argv, &limits).unwrap().output().unwrap();
                 let text = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
                 let refused = ["refused", "not permitted", "No such file"].iter().any(|r| text.contains(r));
@@ -994,5 +997,6 @@ mod tests {
             }
             eprintln!("{} was there and stayed out of reach", door.display());
         }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

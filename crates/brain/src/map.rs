@@ -108,7 +108,8 @@ fn word_of(name: &str) -> Option<u32> {
 /// Files whose contents must never enter the brain or a prompt. Code about secrets is not secret.
 fn private(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-    let code = symbols::language(Path::new(&name)).is_some_and(|l| !matches!(l, "Markdown" | "Shell"));
+    let code =
+        symbols::language(Path::new(&name)).is_some_and(|l| !matches!(l, "Markdown" | "Shell" | "Makefile"));
     let keys = [".env", ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore"];
     name.starts_with(".env")
         || keys.iter().any(|e| name.ends_with(e))
@@ -526,7 +527,7 @@ fn listed(root: &Path, file: &Path) -> bool {
 
 /// The usual names of test files: `test_x.py`, `x_test.go`, `x.spec.ts`, `tests/x.rs`, `XTest.java`.
 fn is_test(path: &str) -> bool {
-    if symbols::language(Path::new(path)).is_none_or(|l| l == "Markdown") {
+    if symbols::language(Path::new(path)).is_none_or(|l| matches!(l, "Markdown" | "Makefile")) {
         return false;
     }
     let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -599,6 +600,8 @@ mod tests {
             "id_rsa",
             "id_ed25519",
             "secrets.sh",
+            "secrets.mk",
+            "a/credentials.mk",
             "credentials",
         ] {
             assert!(private(p), "{p}");
@@ -606,5 +609,13 @@ mod tests {
         for p in ["secrets_manager.py", "src/credentials.ts", "SecretStore.java", "id_rsa.go", "main.rs"] {
             assert!(!private(p), "{p}");
         }
+    }
+
+    #[test]
+    fn a_makefile_is_no_test_file() {
+        for p in ["tests/Makefile", "test/rules.mk", "Makefile", "src/GNUmakefile"] {
+            assert!(!is_test(p), "{p}");
+        }
+        assert!(is_test("tests/helpers.py"));
     }
 }

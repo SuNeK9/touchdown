@@ -212,7 +212,7 @@ If whoever reads the output goes away, as in `touchdown run "..." | head`, the w
 
 ## The check
 
-After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, Crystal, Dart, Flutter, PHP, Deno, CMake with a configured `build` folder, Haskell, Gleam, Zig, Scala with sbt, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, Crystal, PHP and others without tests, nothing is checked until you set a command:
+After the agent edits code, Touchdown runs your project's check command and sends any failure back to the model. It finds the command by itself for Rust, Go, Node, Python, Swift, Elixir, Java, .NET, Ruby, Crystal, Dart, Flutter, PHP, Deno, CMake with a configured `build` folder, Haskell, Gleam, Zig, Scala with sbt, Perl, `just test`, `task test` and `make test`. If there are no tests, it runs the build or type check where it knows one, and says only that it builds. For Ruby, Crystal, PHP and others without tests, nothing is checked until you set a command:
 
 ```sh
 touchdown check "npm test && npm run lint"
@@ -257,7 +257,7 @@ Every test has to name its reason: words from your request, or that the behaviou
 - If it fails again, the failure is real and goes to the model.
 - If it passes, the whole check runs once more. If that passes too, Touchdown names the test as flaky and the work counts as passed.
 
-With pytest, `cargo test` and `go test`, the first repeat runs only the tests that failed. With other test tools the whole check is repeated, but only if it takes less than 20 seconds. This needs a test tool whose failures Touchdown can read by name, which also includes unittest, Jest, Vitest, Mocha, AVA, Node's own, Maven, Gradle, minitest, test-unit, XCTest, Swift Testing, xUnit, ExUnit, RSpec, PHPUnit, CTest and Crystal's own.
+With pytest, `cargo test` and `go test`, the first repeat runs only the tests that failed. With other test tools the whole check is repeated, but only if it takes less than 20 seconds. This needs a test tool whose failures Touchdown can read by name, which also includes unittest, Jest, Vitest, Mocha, AVA, Node's own, Maven, Gradle, minitest, test-unit, XCTest, Swift Testing, xUnit, ExUnit, RSpec, PHPUnit, CTest, Bun's own and Crystal's own.
 
 **Tests that failed before.** If your tests were run on the same files before the agent changed anything, the model is told which ones already failed, so that it leaves them alone.
 
@@ -411,6 +411,8 @@ In shell scripts (`.sh`, `.bash`, `.zsh`), the code map finds functions written 
 In Clojure files (`.clj`, `.cljs`, `.cljc`), the code map finds `ns`, `def`, `defonce`, `defn`, `defn-`, `defmacro`, `defmulti`, `defrecord`, `deftype` and `defprotocol` only when the opening parenthesis is in the first column. A `defmethod` adds to an existing multimethod, so it does not add another entry.
 
 In Haskell files (`.hs`), the code map finds `data`, `newtype`, `type` and `class` declarations. It finds functions by their type signatures at the start of a line, such as `total :: Cart -> Total`.
+
+In Markdown files (`.md`, `.mdx`), the code map skips headings inside code blocks fenced with backticks or tildes. A shell comment inside a block does not show up as a heading.
 
 `touchdown brain` shows what models are told. `touchdown brain forget` deletes it all. Secrets are never written there.
 

@@ -4,6 +4,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Touchdown recognises the tests of Perl projects (`cpanfile`, `Makefile.PL`, `Build.PL` or `dist.ini` with `.t` files in `t`) and runs `prove -lr t`. Thanks to @Kswami3
+- The code map finds Groovy classes and methods with modifiers, annotations and generic types, and Gradle tasks with more than one argument, without mistaking calls for definitions. Thanks to @isMeeet
 - `touchdown check` finds the `test` task of a Deno project even when an object task comes before it in `deno.json` or `deno.jsonc`, handles comments, trailing commas, and strings containing braces or `//`, and no longer mistakes commented-out tasks or `"dependencies": ["test"]` for a `test` task. Thanks to @nirvagold
 - The code map finds type aliases in Kotlin files, and an extension property such as `val String.big` under its own name instead of the type it extends. Thanks to @atharvmantri
 - The code map finds temporary tables, materialized views, triggers and unique indexes in SQL files, and no longer takes `ON` or `CONCURRENTLY` for the name of an index. Thanks to @atharvmantri
@@ -15,7 +17,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 - `touchdown image`, `video`, `speak` and `music` with `-o` keep dots in the file name unless the ending is a media type such as `.png`, `.jpg`, `.jpeg` or `.mp4`, so `-o logo-1.5` saves `logo-1.5.png` instead of overwriting `logo-1.png`. Thanks to @nirvagold
 - The code map finds function definitions in R files, including `\(x)` functions and names with dots. Thanks to @atharvmantri
 - The code map finds contracts, interfaces, libraries, structs, enums, events, errors, modifiers and functions in Solidity files. Thanks to @atharvmantri
-- The code map finds Clojure namespaces, vars, functions, macros, multimethods, records, types and protocols in `.clj`, `.cljs` and `.cljc` files
+- The code map finds functions, filters, classes and enums in PowerShell files, keeping the hyphen in a name and dropping `script:` or `global:`. Thanks to @atharvmantri
+- The code map finds macros, records, types and function clauses in Erlang files (`.erl`, `.hrl`). Thanks to @SaltGardenia
+- Answers show words between single stars in italics, and `***both***` in bold italics, without the stars. Stars in `2 * 3 * 4` or `src/*.rs` stay as they are. Thanks to @atharvmantri
+- The code map finds types, procs, funcs, methods, iterators, templates, macros and converters in Nim files. Thanks to @atharvmantri
+- The code map finds types, values, functions, exceptions and modules in OCaml files, and `val` and `external` declarations in `.mli` files. Thanks to @atharvmantri
+- The code map finds variables in Less files, such as `@gap` and `@main-color`, and no longer skips them. Thanks to @MeHalogen
+- The code map finds the targets, functions and macros of CMake files, in `CMakeLists.txt` and in `.cmake` files, and no longer leaves a C++ project's targets out. Thanks to @jay23606
+- The code map finds the targets of a Makefile, in files named `Makefile`, `makefile` and `GNUmakefile` and in `.mk` files. Variables such as `CC := gcc`, commands, `.PHONY` and patterns such as `%.o` are not targets. Thanks to @MeHalogen
+- One more benchmark task from outside: telling a failed request from an empty answer. The published results do not include it. Thanks to @MeHalogen
+- The code map finds modules, submodules, programs, interfaces, types, subroutines and functions in Fortran files (`.f90`, `.f95`, `.f03`, `.f08`). Thanks to @CharoenwitKunna
+- The code map finds modules, types, exceptions and `let` bindings in F# files (`.fs`, `.fsi`, `.fsx`). Thanks to @SaltGardenia
+- Stopping a command stops its whole line at once. On macOS it could happen that in `sleep 3; echo done` the second part still ran after Ctrl+C, Esc or a time limit, and the same when a program in the background was stopped.
+- Failed tests of Bun are counted and shown by name with their file, also to the model, and `touchdown ref` can compare them with those that failed before. Skipped and todo tests count as skipped. Thanks to @AnirudhC745
+- The code map skips shell comments and other lines that look like headings inside fenced Markdown code blocks. Thanks to @Heronurb
+- The code map finds Objective-C classes, protocols, methods, and `NS_ENUM`/`NS_OPTIONS` types in `.m`, `.mm`, and `.h` files. Thanks to @isMeeet
+- The code map finds modules, packages, interfaces, classes, functions, tasks and macros in Verilog and SystemVerilog files (`.v`, `.vh`, `.sv`, `.svh`). Thanks to @isMeeet
+- The code map finds Clojure namespaces, vars, functions, macros, multimethods, records, types and protocols in `.clj`, `.cljs` and `.cljc` files. Thanks to @sahinlokman
 
 ## 0.16.1 - 2027-01-01
 

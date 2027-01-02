@@ -1,5 +1,5 @@
 """python3 -m unittest bench/test_hard.py"""
-import argparse, contextlib, gzip, io, json, os, pathlib, subprocess, sys, tempfile, unittest
+import argparse, contextlib, io, json, os, pathlib, subprocess, sys, tempfile, unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import compare, hard  # noqa: E402
