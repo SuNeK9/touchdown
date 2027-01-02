@@ -4,6 +4,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com), and versions 
 
 ## Unreleased
 
+- Touchdown recognises the tests of Solidity projects (a `foundry.toml` with `.t.sol` files in `test`) and runs `forge test`. Thanks to @Siamkhan121
 - Touchdown recognises the tests of Lua projects (a `.busted` file or a `.rockspec` at the top, with `_spec.lua` files in `spec`) and runs `busted`. Thanks to @SaltGardenia
 - Touchdown recognises the tests of OCaml projects (a `dune-project` with a `dune` file using `(test`, `(tests` or `(inline_tests`) and runs `dune test`. Thanks to @nirvagold
 - Touchdown recognises the tests of Nim projects (a `.nimble` file with `tests/t*.nim` or a `task test,`) and runs `nimble test`. Thanks to @jay23606

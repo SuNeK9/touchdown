@@ -588,6 +588,43 @@ fn detects_sbt() {
 }
 
 #[test]
+fn detects_foundry() {
+    let t = temp("foundry");
+    type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
+    let cases: &[Case] = &[
+        (&[("foundry.toml", ""), ("test/Counter.t.sol", "")], Some("forge test")),
+        (&[("foundry.toml", ""), ("test/unit/Counter.t.sol", "")], Some("forge test")),
+        (&[("foundry.toml", "")], None),
+        (&[("foundry.toml", ""), ("src/Counter.sol", "")], None),
+        (&[("foundry.toml", ""), ("lib/forge-std/test/Std.t.sol", "")], None),
+        (&[("test/Counter.t.sol", "")], None),
+        (&[("foundry.toml", ""), ("test/Helper.sol", ""), ("script/Deploy.s.sol", "")], None),
+        (
+            &[
+                ("foundry.toml", ""),
+                ("test/Counter.t.sol", ""),
+                ("package.json", r#"{"scripts": {"test": "x"}}"#),
+            ],
+            Some("npm test"),
+        ),
+        (&[("foundry.toml", ""), ("test/Counter.t.sol", ""), ("package.json", "{}")], Some("forge test")),
+        (
+            &[("foundry.toml", ""), ("test/Counter.t.sol", ""), ("justfile", "test:\n    forge test\n")],
+            Some("just test"),
+        ),
+        (&[("Makefile", "test:\n"), ("foundry.toml", ""), ("test/Counter.t.sol", "")], Some("make test")),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        let p = t.join(format!("p{i}"));
+        for (f, text) in *files {
+            fs::create_dir_all(p.join(f).parent().unwrap()).unwrap();
+            fs::write(p.join(f), text).unwrap();
+        }
+        assert_eq!(check_command(&p).as_deref(), *want, "{files:?}");
+    }
+}
+
+#[test]
 fn detects_gleam() {
     let t = temp("gleam");
     type Case = (&'static [(&'static str, &'static str)], Option<&'static str>);
