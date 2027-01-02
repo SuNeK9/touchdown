@@ -364,7 +364,8 @@ fn haskell_field(line: &str, in_record: &mut bool) -> bool {
     inside
 }
 
-/// A closing fence must use the opening character at least as many times, with no info string.
+/// A closing fence must use the opening character at least as many times, with no info string. Backticks with another
+/// backtick later in the line are code within a sentence and open nothing.
 fn markdown_code(line: &str, fence: &mut Option<(char, usize)>) -> bool {
     let line = line.trim();
     if let Some((marker, width)) = *fence {
@@ -375,7 +376,7 @@ fn markdown_code(line: &str, fence: &mut Option<(char, usize)>) -> bool {
     }
     let Some(marker @ ('`' | '~')) = line.chars().next() else { return false };
     let width = line.chars().take_while(|&c| c == marker).count();
-    if width < 3 {
+    if width < 3 || marker == '`' && line[width..].contains('`') {
         return false;
     }
     *fence = Some((marker, width));
@@ -442,6 +443,7 @@ mod tests {
         assert_eq!(names("a.mdx", nested), ["End"]);
         assert_eq!(names("a.md", "~~\n# Outside\n```\n# Hidden"), ["Outside"]);
         assert_eq!(names("a.md", "````\n```\n# Inside\n````\n# One, two"), ["One, two"]);
+        assert_eq!(names("a.md", "# Setup\n```npm ci``` comes first\n# Usage"), ["Setup", "Usage"]);
         assert_eq!(names("a.py", "# Comment\n```\ndef work():\n    pass"), ["work"]);
     }
 
