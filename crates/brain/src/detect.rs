@@ -501,7 +501,8 @@ fn nim_tests(root: &Path) -> bool {
         return false;
     }
     let task = files(root, 1, |n, _| n.ends_with(".nimble")).any(|f| {
-        fs::read_to_string(f).is_ok_and(|text| text.lines().any(|line| line.trim_start().starts_with("task test,")))
+        fs::read_to_string(f)
+            .is_ok_and(|text| text.lines().any(|line| line.trim_start().starts_with("task test,")))
     });
     task || any_file(&root.join("tests"), 1, |n, _| n.starts_with('t') && n.ends_with(".nim"))
 }
