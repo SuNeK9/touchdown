@@ -118,7 +118,7 @@ const RULES: &[Rules] = &[
     Rules {
         name: "Clojure",
         extensions: &["clj", "cljs", "cljc"],
-        pattern: r"^\s*\((?:ns|def|defn-?|defmacro|defmulti|defrecord|defprotocol)\s+(?:\^(?:\{[^{}]*\}|[^\s{}]+)\s+)*([\w.*+!?<>=/$%&'-]+)",
+        pattern: r"^\((?:ns|def|defonce|defn-?|defmacro|defmulti|defrecord|deftype|defprotocol)\s+(?:\^(?:\{[^{}]*\}|[^\s{}]+)\s+)*([\w.*+!?<>=/$%&'-]+)",
     },
     Rules { name: "Zig", extensions: &["zig"], pattern: r"^\s*(?:pub\s+)?(?:fn|const|var)\s+([A-Za-z_]\w*)" },
     Rules {
@@ -784,8 +784,14 @@ function half(uint256 n) pure returns (uint256) { return n / 2; }
             "Item",
             "Priced",
         ];
+        let more = r#"(defonce ^:private carts (atom {}))
+(deftype Cart [items])
+(comment
+  (defn try-it [] 1))
+"#;
         for file in ["cart.clj", "cart.cljs", "cart.cljc"] {
             assert_eq!(names(file, text), want);
+            assert_eq!(names(file, more), ["carts", "Cart"]);
         }
         let text = r#"(def ^:dynamic *cart* nil)
 (def ^:private ^String x "a")
@@ -793,7 +799,7 @@ function half(uint256 n) pure returns (uint256) { return n / 2; }
 (defn cart->items [cart] (:items cart))
 (defn save! []
   "Example:
-  (defn not-code [])
+(defn not-code [])
   "
   nil)
 "#;
