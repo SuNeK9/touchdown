@@ -418,14 +418,18 @@ fn prove(lines: &[&str]) -> Option<Runs> {
     if lines.iter().any(|l| re!(r"^(?:not )?ok\s+\d+\b").is_match(l)) {
         return None; // prove -v prints the individual TAP results too.
     }
-    let summary = re!(r"^(\S.*?)\s+\(Wstat: \d+(?: \([^)]+\))? Tests: \d+ Failed: (\d+)\)$");
+    let summary = re!(r"^(\S.*?)\s+\(Wstat: (\d+)(?: \([^)]+\))? Tests: \d+ Failed: (\d+)\)$");
     let mut expected = HashMap::<&str, u32>::new();
     let mut broken = 0u32;
     let mut whole = true;
     for line in lines {
         if let Some(c) = summary.captures(line) {
-            let n = c[2].parse::<u32>().ok()?;
+            let n = c[3].parse::<u32>().ok()?;
             broken = broken.checked_add(n)?;
+            // Test::More ends with the number of failed tests, 254 at most. With any other end, something else
+            // went wrong in this file too, such as a `die` after the last test, and that has no name.
+            let end = c[2].parse::<u32>().ok()?;
+            whole &= end == 0 || end == n.min(254) << 8;
             *expected.entry(c.get(1)?.as_str()).or_default() += n;
         } else if line.trim_start().starts_with("Parse errors:") {
             whole = false;
@@ -1200,6 +1204,14 @@ t/broken.t (Wstat: 65280 (exited 255) Tests: 1 Failed: 0)
   Parse errors: Bad plan.  You planned 2 tests but ran 1.
 Files=4, Tests=8,  0 wallclock secs";
         reads(&text.replace("Files=3, Tests=7,  0 wallclock secs", broken), 4, 4, 0, &[]);
+
+        // A file can also fail after its last test, without a parse error.
+        let late = "
+t/late.t (Wstat: 768 (exited 3) Tests: 2 Failed: 0)
+  Non-zero exit status: 3
+Files=4, Tests=9,  0 wallclock secs";
+        reads(&text.replace("Files=3, Tests=7,  0 wallclock secs", late), 5, 4, 0, &[]);
+        reads(&text.replace("Wstat: 256 (exited 1)", "Wstat: 65280 (exited 255)"), 3, 4, 0, &[]);
 
         let pass = "t/ok.t .. ok\nAll tests successful.\nFiles=1, Tests=1,  0 wallclock secs\nResult: PASS";
         reads(pass, 1, 0, 0, &[]);

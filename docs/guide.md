@@ -259,7 +259,7 @@ Every test has to name its reason: words from your request, or that the behaviou
 - If it fails again, the failure is real and goes to the model.
 - If it passes, the whole check runs once more. If that passes too, Touchdown names the test as flaky and the work counts as passed.
 
-With pytest, `cargo test` and `go test`, the first repeat runs only the tests that failed. With other test tools the whole check is repeated, but only if it takes less than 20 seconds. This needs a test tool whose failures Touchdown can read by name, which also includes unittest, Jest, Vitest, Mocha, AVA, Node's own, Maven, Gradle, minitest, test-unit, XCTest, Swift Testing, xUnit, ExUnit, RSpec, PHPUnit, CTest, Bun's own and Crystal's own.
+With pytest, `cargo test` and `go test`, the first repeat runs only the tests that failed. With other test tools the whole check is repeated, but only if it takes less than 20 seconds. This needs a test tool whose failures Touchdown can read by name, which also includes unittest, Jest, Vitest, Mocha, AVA, Node's own, Maven, Gradle, minitest, test-unit, XCTest, Swift Testing, xUnit, ExUnit, RSpec, PHPUnit, CTest, Perl's `prove`, Bun's own and Crystal's own.
 
 **Tests that failed before.** If your tests were run on the same files before the agent changed anything, the model is told which ones already failed, so that it leaves them alone.
 
