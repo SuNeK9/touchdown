@@ -43,7 +43,7 @@ pub fn is_only_a_folder(root: &Path) -> bool {
 /// Whether a folder with these files is a project: surely, or if it has a check.
 pub fn says_project(names: &[String]) -> Option<bool> {
     let sure = "package.json cargo.toml go.mod pom.xml build.gradle build.gradle.kts package.swift mix.exs \
-                composer.json gemfile pubspec.yaml deno.json deno.jsonc build.zig gleam.toml shard.yml \
+                composer.json gemfile pubspec.yaml deno.json deno.jsonc build.zig gleam.toml shard.yml foundry.toml \
                 cmakelists.txt pyproject.toml setup.py setup.cfg requirements.txt";
     let maybe = "makefile gnumakefile justfile .justfile taskfile.yml taskfile.yaml gradlew tox.ini pytest.ini \
                  .venv venv env stack.yaml cabal.project";
